@@ -146,7 +146,7 @@ runpy.run_path(str(script), run_name="__main__")
 '@
 $Bootstrap = $Bootstrap.Replace('__CORNERNOTE_BOOTSTRAP_CONFIG__', $BootstrapConfig64)
 $BootstrapPath = Join-Path $BinDir 'cornernote-bootstrap.pyw'
-$Utf8 = New-Object Text.UTF8Encoding($false)
+$Utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText($BootstrapPath, $Bootstrap, $Utf8)
 
 # Percent signs are CMD expansion characters even inside quotes. Delayed
