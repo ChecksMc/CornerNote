@@ -113,7 +113,9 @@ class X11Backend(WindowBackend):
 
     def apply_position(self, monitor: Any, initial: bool, expanded: bool) -> None:
         if monitor is None:
-            raise RuntimeError("No screen is available for the X11 overlay")
+            # Outputs can disappear briefly during hotplug or resume. Keep the
+            # last placement until GDK announces a screen again.
+            return
         geometry = monitor.get_geometry()
         placement = window_placement(
             self.config,
@@ -190,7 +192,11 @@ class LayerShellBackend(WindowBackend):
             geometry = monitor.get_geometry()
             screen_width, screen_height = geometry.width, geometry.height
         else:
-            raise RuntimeError("No screen is available for the layer-shell overlay")
+            # Preserve the original resume behavior while outputs are being
+            # rediscovered. Passing None to set_monitor is not supported by GI.
+            screen = Gdk.Screen.get_default()
+            screen_width = screen.get_width() if screen else self.config["width"]
+            screen_height = screen.get_height() if screen else self.config["height"]
         for edge in (layer.Edge.TOP, layer.Edge.BOTTOM, layer.Edge.LEFT, layer.Edge.RIGHT):
             layer.set_anchor(self.window, edge, False)
             layer.set_margin(self.window, edge, 0)

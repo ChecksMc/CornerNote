@@ -23,6 +23,7 @@ def desktop():
     repository = ModuleType("gi.repository")
     repository.Gdk = SimpleNamespace(
         Display=SimpleNamespace(get_default=Mock()),
+        Screen=SimpleNamespace(get_default=Mock(return_value=None)),
         WindowTypeHint=SimpleNamespace(UTILITY="utility"),
         Gravity=SimpleNamespace(NORTH_WEST="north-west"),
     )
@@ -113,6 +114,17 @@ def test_x11_focus_is_enabled_only_when_requested(desktop, config):
     window.set_skip_pager_hint.assert_called_once_with(True)
 
 
+def test_x11_keeps_last_position_while_outputs_are_unavailable(desktop, config):
+    window = Mock()
+    backend = desktop.X11Backend(window, config)
+    backend.apply_position(monitor(), initial=True, expanded=False)
+    original = (backend.open_position, backend.idle_position, backend.get_position())
+    window.reset_mock()
+    backend.apply_position(None, initial=False, expanded=False)
+    assert (backend.open_position, backend.idle_position, backend.get_position()) == original
+    window.move.assert_not_called()
+
+
 def test_x11_auto_stacking_clears_opposite_hint_before_raising_or_lowering(desktop, config):
     window = Mock()
     config["layer"] = "auto"
@@ -193,6 +205,20 @@ def test_layer_shell_restore_reapplies_stacking_even_when_mode_is_unchanged(desk
         call(window, layer.Layer.OVERLAY),
         call(window, layer.Layer.OVERLAY),
     ]
+
+
+def test_layer_shell_can_restore_before_gdk_rediscovers_outputs(desktop, config):
+    window, layer = Mock(), layer_api()
+    config.update(position_horizontal="center", position_vertical="center")
+    desktop.Gdk.Screen.get_default.return_value = SimpleNamespace(
+        get_width=lambda: 1920, get_height=lambda: 1080,
+    )
+    backend = desktop.LayerShellBackend(window, config, layer)
+    backend.restore()
+    backend.apply_position(None, initial=True, expanded=False)
+    assert backend.open_position == 370
+    assert backend.get_position() == 44
+    layer.set_monitor.assert_not_called()
 
 
 @pytest.mark.parametrize("name,expected", [("GdkX11Display", "x11"), ("GdkWaylandDisplay", "wayland")])
