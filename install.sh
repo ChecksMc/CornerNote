@@ -9,18 +9,59 @@ UNIT_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
 AUTOSTART_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart"
 
 echo "CornerNote source: ${PROJECT_DIR}"
-if [[ "${XDG_SESSION_TYPE:-}" != "wayland" ]]; then
-  echo "CornerNote requires a Wayland session with layer-shell support." >&2
-  echo "Log into KDE Plasma Wayland and run this installer again." >&2
+# Budgie historically advertises Budgie:GNOME for application integration, but
+# runs its own desktop. See BuddiesOfBudgie/budgie-desktop issue 747.
+session_is_gnome() {
+  local desktop_value desktop_name
+  local -a desktop_names
+  desktop_value="${XDG_CURRENT_DESKTOP:-}"
+  desktop_value="${desktop_value,,}"
+  desktop_value="${desktop_value//:/ }"
+  desktop_value="${desktop_value//;/ }"
+  desktop_value="${desktop_value//$'\n'/ }"
+  read -r -a desktop_names <<< "${desktop_value}"
+  for desktop_name in "${desktop_names[@]}"; do
+    case "${desktop_name}" in budgie|x-budgie) return 1 ;; esac
+  done
+  # Desktop names are identifiers, not arbitrary substrings: ubuntu:GNOME and
+  # gnome-classic are GNOME; Cinnamon is a separate desktop.
+  for desktop_value in "${XDG_CURRENT_DESKTOP:-}" "${XDG_SESSION_DESKTOP:-}" "${DESKTOP_SESSION:-}"; do
+    desktop_value="${desktop_value,,}"
+    desktop_value="${desktop_value//:/ }"
+    desktop_value="${desktop_value//;/ }"
+    desktop_value="${desktop_value//$'\n'/ }"
+    read -r -a desktop_names <<< "${desktop_value}"
+    for desktop_name in "${desktop_names[@]}"; do
+      case "${desktop_name}" in gnome|gnome-*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+if session_is_gnome; then
+  echo "GNOME sessions are outside CornerNote's supported desktop scope." >&2
+  echo "Use a non-GNOME X11 or Wayland desktop or window manager." >&2
   exit 1
 fi
-if [[ "${XDG_CURRENT_DESKTOP:-}" != *KDE* && "${KDE_FULL_SESSION:-}" != true \
-      && -z "${KDE_SESSION_VERSION:-}" ]]; then
-  echo "Warning: CornerNote is designed for KDE Plasma Wayland."
+
+SESSION_TYPE="${XDG_SESSION_TYPE:-}"
+if [[ -z "${SESSION_TYPE}" ]]; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    SESSION_TYPE=wayland
+  elif [[ -n "${DISPLAY:-}" ]]; then
+    SESSION_TYPE=x11
+  fi
+fi
+if [[ "${SESSION_TYPE}" != wayland && "${SESSION_TYPE}" != x11 ]]; then
+  echo "Run the installer from a non-GNOME X11 or Wayland graphical session." >&2
+  exit 1
 fi
 
 dependencies_available() {
-  command -v python3 >/dev/null 2>&1 && python3 -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("GtkLayerShell", "0.1"); from gi.repository import Gtk, GtkLayerShell' >/dev/null 2>&1
+  command -v python3 >/dev/null 2>&1 && python3 -c 'import gi; import cairo; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' >/dev/null 2>&1
+}
+
+layer_shell_available() {
+  python3 -c 'import gi; gi.require_version("GtkLayerShell", "0.1"); from gi.repository import GtkLayerShell' >/dev/null 2>&1
 }
 
 install_packages() {
@@ -35,35 +76,57 @@ install_packages() {
 }
 
 if ! dependencies_available; then
-  echo "Installing GTK 3, PyGObject, Cairo, and gtk-layer-shell dependencies."
+  echo "Installing GTK 3, PyGObject, and Cairo dependencies."
   if command -v apt-get >/dev/null 2>&1; then
-    install_packages apt-get install -y python3 python3-gi python3-cairo \
-      gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1
+    install_packages apt-get install -y python3 python3-gi python3-cairo gir1.2-gtk-3.0
   elif command -v rpm-ostree >/dev/null 2>&1; then
-    install_packages rpm-ostree install \
-      python3 python3-gobject python3-cairo gtk-layer-shell
+    install_packages rpm-ostree install python3 python3-gobject python3-cairo
     echo "System packages are layered. Reboot, then run install.sh again." >&2
     exit 0
   elif command -v dnf >/dev/null 2>&1; then
-    install_packages dnf install -y python3 python3-gobject python3-cairo gtk-layer-shell
+    install_packages dnf install -y python3 python3-gobject python3-cairo
   elif command -v pacman >/dev/null 2>&1; then
-    install_packages pacman --needed --noconfirm -S \
-      python python-gobject python-cairo gtk-layer-shell
+    install_packages pacman --needed --noconfirm -S python python-gobject python-cairo
   elif command -v zypper >/dev/null 2>&1; then
-    install_packages zypper --non-interactive install \
-      python3 python3-gobject python3-cairo libgtk-layer-shell0 \
-      typelib-1_0-GtkLayerShell-0_1
+    install_packages zypper --non-interactive install python3 python3-gobject python3-cairo
   else
     echo "Could not identify a supported package manager." >&2
-    echo "Install Python 3, PyGObject, GTK 3, Cairo, and gtk-layer-shell manually, then rerun install.sh." >&2
+    echo "Install Python 3, PyGObject, GTK 3, and Cairo manually, then rerun install.sh." >&2
     exit 1
   fi
 fi
 
 if ! dependencies_available; then
-  echo "Required GTK or gtk-layer-shell introspection modules are still unavailable." >&2
+  echo "Required Python, GTK, PyGObject, or Cairo modules are still unavailable." >&2
   echo "Check your distribution's package names and repositories, then rerun install.sh." >&2
   exit 1
+fi
+
+install_layer_shell() {
+  if command -v apt-get >/dev/null 2>&1; then
+    install_packages apt-get install -y gir1.2-gtklayershell-0.1
+  elif command -v rpm-ostree >/dev/null 2>&1; then
+    install_packages rpm-ostree install gtk-layer-shell
+  elif command -v dnf >/dev/null 2>&1; then
+    install_packages dnf install -y gtk-layer-shell
+  elif command -v pacman >/dev/null 2>&1; then
+    install_packages pacman --needed --noconfirm -S gtk-layer-shell
+  elif command -v zypper >/dev/null 2>&1; then
+    install_packages zypper --non-interactive install libgtk-layer-shell0 typelib-1_0-GtkLayerShell-0_1
+  else
+    return 1
+  fi
+}
+
+if [[ "${SESSION_TYPE}" == wayland ]] && ! layer_shell_available; then
+  echo "Installing optional gtk-layer-shell support for Wayland overlays."
+  if ! install_layer_shell; then
+    echo "Optional gtk-layer-shell installation unavailable; continuing with the normal-window fallback." >&2
+  fi
+  if ! layer_shell_available; then
+    echo "Without gtk-layer-shell and compositor support, CornerNote uses a normal window." >&2
+    echo "On rpm-ostree systems, reboot to activate newly layered packages." >&2
+  fi
 fi
 
 mkdir -p "${BIN_DIR}" "${CONFIG_DIR}" "${APP_DIR}"
@@ -92,7 +155,26 @@ while IFS= read -r line; do
     printf '%s\n' "${line}"
   fi
 done < "${PROJECT_DIR}/cornernote.desktop" > "${APP_DIR}/cornernote.desktop"
-if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+# A running user manager alone does not mean the WM activates the graphical
+# target or imports its display. Standalone WMs often do neither. Use the
+# service only when it can inherit this session's display; otherwise use XDG
+# autostart and provide an explicit WM-startup command below.
+systemd_session_available() {
+  local manager_environment display_entry
+  command -v systemctl >/dev/null 2>&1 || return 1
+  manager_environment="$(systemctl --user show-environment 2>/dev/null)" || return 1
+  systemctl --user is-active --quiet graphical-session.target || return 1
+  if [[ "${SESSION_TYPE}" == wayland ]]; then
+    [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 1
+    display_entry="WAYLAND_DISPLAY=${WAYLAND_DISPLAY}"
+  else
+    [[ -n "${DISPLAY:-}" ]] || return 1
+    display_entry="DISPLAY=${DISPLAY}"
+  fi
+  [[ $'\n'"${manager_environment}"$'\n' == *$'\n'"${display_entry}"$'\n'* ]]
+}
+
+if systemd_session_available; then
   mkdir -p "${UNIT_DIR}"
   cat > "${UNIT_DIR}/cornernote.service" <<EOF
 [Unit]
@@ -120,6 +202,14 @@ EOF
     START_INSTRUCTIONS="systemctl --user start cornernote"
   fi
 else
+  # Disable a previous service installation for future logins without stopping
+  # any running daemon (and its unsaved draft) in the current session.
+  if [[ -f "${UNIT_DIR}/cornernote.service" ]]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user disable cornernote.service >/dev/null 2>&1 || true
+    fi
+    rm -f "${UNIT_DIR}/graphical-session.target.wants/cornernote.service"
+  fi
   mkdir -p "${AUTOSTART_DIR}"
   cat > "${AUTOSTART_DIR}/cornernote-daemon.desktop" <<EOF
 [Desktop Entry]
@@ -136,6 +226,7 @@ fi
 
 echo
 echo "Installed. Start it with: ${START_INSTRUCTIONS}"
-echo "Bind a global shortcut in System Settings → Shortcuts → Add New → Command or URL"
-echo "Command: ${BIN_DIR}/corner-note toggle"
+echo "Bind a global shortcut using your desktop settings or window-manager configuration."
+echo "Shortcut command: ${BIN_DIR}/corner-note toggle"
+echo "If your WM does not process XDG autostart, add ${BIN_DIR}/cornernote-daemon to its startup configuration."
 echo "Uninstall with: ${PROJECT_DIR}/uninstall.sh"

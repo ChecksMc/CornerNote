@@ -1,0 +1,218 @@
+"""Installer integration checks with an isolated home and stub system tools."""
+
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "home with spaces"
+        self.home.mkdir()
+        self.project = self.root / "checkout with spaces"
+        self.project.mkdir()
+        (self.project / "src").mkdir()
+        for name in ("install.sh", "uninstall.sh", "corner-note",
+                     "cornernote.desktop", "config.example.json", "src/main.py"):
+            shutil.copy2(ROOT / name, self.project / name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # The restricted PATH prevents a missing stub from reaching a real
+        # package manager or systemctl. File utilities receive only temp paths.
+        for name in ("dirname", "mkdir", "install", "chmod", "ln", "rm", "cat"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        self.write_tool("sudo", 'exec "$@"\n')
+        self.write_tool("python3", '''printf 'python %s\\n' "$*" >> "$INSTALL_LOG"
+case "$*" in
+  *GtkLayerShell*) test -f "$LAYER_READY" ;;
+  *) test -f "$GTK_READY" ;;
+esac
+''')
+        self.write_tool("apt-get", '''printf 'apt-get %s\\n' "$*" >> "$INSTALL_LOG"
+case "$*" in
+  *gtklayershell*)
+    test "$OPTIONAL_INSTALL_FAIL" != 1 || exit 1
+    : > "$LAYER_READY" ;;
+  *)
+    test "$CORE_INSTALL_FAIL" != 1 || exit 1
+    : > "$GTK_READY" ;;
+esac
+''')
+        self.write_tool("systemctl", '''printf 'systemctl %s\\n' "$*" >> "$INSTALL_LOG"
+case "$*" in
+  '--user show-environment')
+    test "$MANAGER_AVAILABLE" = 1 || exit 1
+    printf '%s\\n' "$MANAGER_ENVIRONMENT" ;;
+  '--user is-active --quiet graphical-session.target') test "$GRAPHICAL_ACTIVE" = 1 ;;
+  '--user is-active --quiet cornernote.service') test "$DAEMON_ACTIVE" = 1 ;;
+  *) exit 0 ;;
+esac
+''')
+        self.env = {
+            "PATH": str(self.bin), "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / "config"),
+            "XDG_DATA_HOME": str(self.home / "data"),
+            "XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "XFCE",
+            "DISPLAY": ":9", "INSTALL_LOG": str(self.root / "commands.log"),
+            "GTK_READY": str(self.root / "gtk-ready"),
+            "LAYER_READY": str(self.root / "layer-ready"),
+            "OPTIONAL_INSTALL_FAIL": "0", "CORE_INSTALL_FAIL": "0",
+            "MANAGER_AVAILABLE": "0", "MANAGER_ENVIRONMENT": "",
+            "GRAPHICAL_ACTIVE": "0", "DAEMON_ACTIVE": "0",
+        }
+        Path(self.env["GTK_READY"]).touch()
+
+    def write_tool(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/bash\n" + body)
+        path.chmod(0o755)
+
+    def run_installer(self, **updates):
+        env = self.env | updates
+        result = subprocess.run(["/bin/bash", str(self.project / "install.sh")],
+                                env=env, text=True, capture_output=True, timeout=10)
+        self.output = result.stdout + result.stderr
+        log = Path(env["INSTALL_LOG"])
+        self.commands = log.read_text() if log.exists() else ""
+        return result
+
+    @property
+    def autostart(self):
+        return self.home / "config/autostart/cornernote-daemon.desktop"
+
+    @property
+    def service(self):
+        return self.home / "config/systemd/user/cornernote.service"
+
+    def assert_installed(self, result):
+        self.assertEqual(result.returncode, 0, self.output)
+        self.assertTrue((self.home / ".local/bin/cornernote-daemon").exists())
+        self.assertTrue((self.home / ".local/bin/corner-note").is_symlink())
+        self.assertIn('Exec="' + str(self.home),
+                      (self.home / "data/applications/cornernote.desktop").read_text())
+        for action in ("start", "restart", "stop", "disable --now"):
+            self.assertNotIn("systemctl --user " + action + " ", self.commands)
+
+    def test_x11_installs_without_layer_shell_and_keeps_existing_config(self):
+        config = self.home / "config/cornernote/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"default_vault_path": "keep-this"}')
+        self.assert_installed(self.run_installer())
+        self.assertNotIn("GtkLayerShell", self.commands)
+        self.assertNotIn("apt-get", self.commands)
+        self.assertTrue(self.autostart.exists())
+        self.assertEqual(config.read_text(), '{"default_vault_path": "keep-this"}')
+        self.assertIn("window-manager configuration", self.output)
+        self.assertIn("WM does not process XDG autostart", self.output)
+
+    def test_gnome_desktop_and_session_variants_are_rejected(self):
+        for updates in ({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"},
+                        {"XDG_CURRENT_DESKTOP": "GNOME-Classic:GNOME"},
+                        {"XDG_SESSION_DESKTOP": "gnome-wayland"},
+                        {"DESKTOP_SESSION": "gnome"}):
+            with self.subTest(updates=updates):
+                result = self.run_installer(**updates)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("GNOME sessions", self.output)
+                self.assertFalse((self.home / ".local/bin").exists())
+                self.assertEqual(self.commands, "")
+
+    def test_cinnamon_and_bare_wm_x11_are_accepted(self):
+        for desktop in ("X-Cinnamon", "i3", ""):
+            with self.subTest(desktop=desktop):
+                self.assert_installed(self.run_installer(
+                    XDG_CURRENT_DESKTOP=desktop, XDG_SESSION_TYPE=""))
+
+    def test_budgie_integration_identifier_is_not_treated_as_gnome(self):
+        for desktop in ("Budgie:GNOME", "X-Budgie;GNOME"):
+            with self.subTest(desktop=desktop):
+                self.assert_installed(self.run_installer(
+                    XDG_CURRENT_DESKTOP=desktop, XDG_SESSION_DESKTOP="gnome"))
+
+    def test_non_graphical_session_is_rejected(self):
+        result = self.run_installer(XDG_SESSION_TYPE="tty", DISPLAY="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("graphical session", self.output)
+        self.assertFalse((self.home / ".local/bin").exists())
+
+    def test_x11_core_package_install_does_not_require_wayland_packages(self):
+        Path(self.env["GTK_READY"]).unlink()
+        self.assert_installed(self.run_installer())
+        self.assertIn("apt-get install -y python3 python3-gi python3-cairo gir1.2-gtk-3.0", self.commands)
+        self.assertNotIn("gtklayershell", self.commands)
+
+    def test_core_dependency_failure_does_not_install_launchers(self):
+        Path(self.env["GTK_READY"]).unlink()
+        result = self.run_installer(CORE_INSTALL_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.home / ".local/bin").exists())
+
+    def test_wayland_can_install_with_missing_optional_layer_shell(self):
+        self.assert_installed(self.run_installer(
+            XDG_SESSION_TYPE="wayland", WAYLAND_DISPLAY="wayland-1",
+            XDG_CURRENT_DESKTOP="sway", OPTIONAL_INSTALL_FAIL="1"))
+        self.assertIn("apt-get install -y gir1.2-gtklayershell-0.1", self.commands)
+        self.assertIn("normal-window fallback", self.output)
+        self.assertTrue(self.autostart.exists())
+
+    def test_wayland_installs_optional_layer_shell_when_available(self):
+        self.assert_installed(self.run_installer(
+            XDG_SESSION_TYPE="", WAYLAND_DISPLAY="wayland-1",
+            XDG_CURRENT_DESKTOP="Hyprland"))
+        self.assertTrue(Path(self.env["LAYER_READY"]).exists())
+        self.assertNotIn("Without gtk-layer-shell", self.output)
+
+    def test_user_manager_without_active_graphical_target_uses_autostart(self):
+        self.assert_installed(self.run_installer(
+            MANAGER_AVAILABLE="1", MANAGER_ENVIRONMENT="DISPLAY=:9"))
+        self.assertTrue(self.autostart.exists())
+        self.assertFalse(self.service.exists())
+        self.assertNotIn("systemctl --user enable", self.commands)
+
+    def test_manager_for_another_display_uses_autostart(self):
+        self.assert_installed(self.run_installer(
+            MANAGER_AVAILABLE="1", MANAGER_ENVIRONMENT="DISPLAY=:0",
+            GRAPHICAL_ACTIVE="1"))
+        self.assertTrue(self.autostart.exists())
+        self.assertFalse(self.service.exists())
+
+    def test_matching_graphical_manager_enables_service_without_starting(self):
+        self.assert_installed(self.run_installer(
+            MANAGER_AVAILABLE="1", MANAGER_ENVIRONMENT="DISPLAY=:9\nOTHER=value",
+            GRAPHICAL_ACTIVE="1", DAEMON_ACTIVE="1"))
+        self.assertTrue(self.service.exists())
+        self.assertFalse(self.autostart.exists())
+        self.assertIn("systemctl --user enable cornernote.service", self.commands)
+        self.assertIn("save any open draft first", self.output)
+        self.assertNotIn("XDG_CURRENT_DESKTOP=", self.service.read_text())
+
+    def test_wayland_service_requires_matching_wayland_display(self):
+        self.assert_installed(self.run_installer(
+            XDG_SESSION_TYPE="wayland", WAYLAND_DISPLAY="wayland-2",
+            MANAGER_AVAILABLE="1", MANAGER_ENVIRONMENT="WAYLAND_DISPLAY=wayland-2",
+            GRAPHICAL_ACTIVE="1"))
+        self.assertTrue(self.service.exists())
+
+    def test_switching_to_autostart_disables_old_service_without_stopping_it(self):
+        self.service.parent.mkdir(parents=True)
+        self.service.write_text("old unit")
+        wants = self.service.parent / "graphical-session.target.wants"
+        wants.mkdir()
+        link = wants / "cornernote.service"
+        link.symlink_to(self.service)
+        self.assert_installed(self.run_installer())
+        self.assertIn("systemctl --user disable cornernote.service", self.commands)
+        self.assertFalse(link.exists())
+        self.assertTrue(self.autostart.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
