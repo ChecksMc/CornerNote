@@ -22,6 +22,7 @@
   "rounded_corners": false,
   "layer": "bottom",
   "auto_update": false,
+  "autostart": null,
   "custom_palette": {
     "background": "#1e1e2e",
     "foreground": "#cdd6f4",

@@ -46,6 +46,7 @@ DEFAULTS: Config = {
     "rounded_corners": False,
     "layer": "bottom",
     "auto_update": False,
+    "autostart": None,
     "custom_palette": {
         "background": "#1e1e2e",
         "foreground": "#cdd6f4",
@@ -104,6 +105,8 @@ def load_config(
         config["rounded_corners"] = False
     if not isinstance(config.get("auto_update"), bool):
         config["auto_update"] = False
+    if not isinstance(config.get("autostart"), bool):
+        config["autostart"] = None
     # Older releases used "top" for the user-facing "Below panels" option.
     # On KWin, TOP shares a layer with panels, so migrate that choice to bottom.
     if config.get("layer") == "top" or config.get("layer") not in LAYER_MODES:

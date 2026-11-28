@@ -104,6 +104,13 @@ class ConfigPersistenceTests(unittest.TestCase):
         self.assertEqual(second["folders"], [])
         self.assertEqual(second["custom_palette"], config.DEFAULTS["custom_palette"])
 
+    def test_startup_preference_preserves_legacy_behavior_until_explicitly_set(self):
+        self.assertIsNone(config.load_config(self.path)["autostart"])
+        for value, expected in ((True, True), (False, False), (None, None), ("false", None), (0, None)):
+            with self.subTest(value=value):
+                self.path.write_text(json.dumps({"autostart": value}), encoding="utf-8")
+                self.assertIs(config.load_config(self.path)["autostart"], expected)
+
 
 class PathProviderTests(unittest.TestCase):
     def setUp(self):
