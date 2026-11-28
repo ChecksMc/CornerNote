@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from gi.repository import Gdk, Gtk, Pango
 
-from style import Config
+from config import Config
 from desktop_policy import BackendSelection
 from style_editor import StyleEditor
 from update_view import UpdatePanel

@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from ipc import send_command
-from style import CONFIG_PATH, load_config
+from config import CONFIG_PATH, load_config
 from updater import UpdateError, check_for_updates, install_update
 
 
