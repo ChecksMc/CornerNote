@@ -4,7 +4,7 @@
 
 - The first v2.0.0 portability increment separates GTK window management from
   session policy and placement. The existing Plasma Wayland overlay remains
-  available, and other non-GNOME desktops select a backend from actual display
+  available, and other Linux desktops select a backend from actual display
   and layer-shell capabilities.
 - An experimental X11 edge overlay with monitor placement and window-manager
   stacking hints. Tiling WMs may need a floating rule; use an outer desktop
@@ -19,29 +19,44 @@
 - Shared configuration and palette modules, an injectable path interface with
   existing Linux behavior, and a toolkit-independent draft submission service.
 - Window/lifecycle contracts and separate command protocol, Unix transport,
-  GLib watch, and Linux logind/signal adapters. These boundaries prepare for
-  future frontends and host integrations without adding platform support.
+  GLib watch, and Linux logind/signal adapters. Platform details stay outside
+  the shared note workflow.
+- GNOME normal-window integration on Wayland and X11, with decorations,
+  draft-preserving close/hide, and retained settings for unavailable overlay
+  controls. The installer accepts GNOME and skips layer-shell there.
+- `corner-note show` presents an existing note. `corner-note launch` starts
+  the daemon if needed and then shows it; app-menu launchers use this command
+  so opening an already-visible note keeps it open.
+- A managed-window **Quit** action with inline confirmation for nonempty
+  drafts. Cancelling preserves the draft; titlebar close still hides.
+- Experimental Windows integration: GTK Win32 normal window, Windows user
+  paths, authenticated loopback command transport, GTK-thread dispatch, and
+  per-user PowerShell setup for MSYS2 UCRT64 with optional Startup.
 
 ## Changed
 
-- Installation accepts non-GNOME X11 and Wayland sessions, makes
+- Windows History uses native file-handle validation instead of Unix-only
+  directory descriptors. Windows device names and alternate file streams are
+  rejected before saving, preserving the draft on invalid destinations.
+- Installation accepts X11 and Wayland sessions, makes
   gtk-layer-shell optional, and uses a graphical-session service only when
   the user manager has the current display environment. XDG autostart and
   manual WM startup instructions cover other sessions.
-- Global shortcut instructions use the existing toggle command through the
-  desktop or WM's own configuration. No global keybindings are installed.
+- Global shortcut instructions use `launch` to start/show or `toggle` to
+  change a running daemon's visibility through the desktop or WM's own
+  configuration. No global keybindings are installed.
 
 ## Limitations
 
-- GNOME sessions remain outside the supported scope. Budgie is a target,
-  including older sessions with a GNOME compatibility token.
 - The interface still uses GTK 3. The Qt port and verification on additional
   real desktops and WMs remain open v2.0.0 work.
-- Sway awaits a manual session test. GNOME and Windows adapters have not been
-  implemented or enabled by the modularization work.
-- Normal Wayland windows have no hover tab or slide animation; the compositor
+- Native GNOME, Sway, and Windows session tests remain pending. Windows is
+  experimental and requires an existing MSYS2 UCRT64 runtime.
+- Normal windows have no hover tab or slide animation; the desktop
   controls placement, output selection, and stacking. X11 hints can be
   overridden by the WM.
+- Windows power-event notifications are not implemented; its managed window
+  does not need layer-surface recreation.
 
 # v1.1.0 - 19-11-2026
 

@@ -1,17 +1,17 @@
 # CornerNote
 
-A slim GTK quick-note app for Linux desktops and window managers — type and
-save to your Obsidian vault, with a screen-edge overlay where supported.
+A slim GTK quick-note app for Linux and Windows — type and save to your
+Obsidian vault, with a screen-edge overlay where supported.
 
 ![version](https://img.shields.io/github/v/release/ChecksMc/Cornernote-for-KDE-Plasma?include_prereleases)
 ![license](https://img.shields.io/github/license/ChecksMc/Cornernote-for-KDE-Plasma)
-![platform](https://img.shields.io/badge/platform-Linux%20non--GNOME-blue)
+![platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20experimental-blue)
 
 
 ## Features
 
 - **Quick notes across desktops**: a slide-in overlay on layer-shell Wayland,
-  an experimental X11 overlay, or a normal Wayland window opened by shortcut
+  an experimental X11 overlay, or a normal window on GNOME and Windows
 - **Obsidian Markdown workflows**: save dated notes, append to existing files,
   choose vault folders, or leave the date off
 - **History browser**: search the latest 500 vault notes and read their
@@ -26,17 +26,18 @@ save to your Obsidian vault, with a screen-edge overlay where supported.
   automatic updates, and restore the overlay after suspend/resume
 
 > **Port in progress:** the existing Plasma Wayland integration is preserved.
-> Other non-GNOME desktops and window managers are now targets through
-> capability-based backends; the new paths need desktop testing. GNOME is
-> outside the supported scope. The interface still uses GTK 3; the Qt port is
-> planned. See the [compatibility matrix](#desktop-compatibility).
+> GNOME now has a normal-window integration on Wayland and X11; Windows has an
+> experimental native GTK integration. New desktop paths still need native
+> session testing. The interface uses GTK 3; the Qt port remains planned. See
+> the [compatibility matrix](#desktop-compatibility).
 
 
 [![CornerNote demo](docs/showcase.gif)](docs/showcase.gif)
 
 ## Requirements
 
-- A non-GNOME Linux desktop or window manager running X11 or Wayland
+- A Linux desktop or window manager running X11 or Wayland, or Windows with
+  the MSYS2 UCRT64 runtime described below
 - Python 3.10 or newer, PyGObject, GTK 3, and Cairo
 - Optional gtk-layer-shell for overlays on Wayland compositors that expose
   the layer-shell protocol
@@ -51,25 +52,28 @@ To install the core dependencies manually on Fedora:
 sudo dnf install python3 python3-gobject python3-cairo gtk3
 ```
 
-For the Wayland overlay, also install `gtk-layer-shell`. The installer tries
-to install it on Wayland, but an unavailable optional package does not block
-the normal-window fallback. X11 does not need gtk-layer-shell.
+For the Wayland overlay, also install `gtk-layer-shell`. The Linux installer
+tries to install it on Wayland desktops using overlays, but an unavailable
+optional package does not block a normal window. GNOME and Windows use normal
+windows and do not need gtk-layer-shell.
 
 ## Desktop compatibility
 
-CornerNote selects a backend from the display GTK actually opens and, on
-Wayland, probes layer-shell support. Desktop names are not an allowlist;
-unknown non-GNOME window managers can use the available backend. GNOME and
-GNOME session variants are excluded. Budgie remains a target, including
-older sessions that advertise a GNOME compatibility token.
+GNOME uses a managed normal window on both Wayland and X11; Windows uses the
+native GTK Win32 backend with a normal window. Other Linux sessions select
+an overlay or normal window from the actual display and layer-shell
+capabilities. Unknown window managers can use the available backend. Budgie
+keeps overlay behavior, including older sessions with a GNOME compatibility
+token.
 
 | Desktop / window manager | Display and backend | Behavior | Verification status |
 | --- | --- | --- | --- |
+| GNOME, including Ubuntu GNOME | Wayland or X11, normal window | App-menu/shortcut launch, standard window controls, draft-preserving hide | Implemented; native session testing pending |
 | KDE Plasma 5.x / 6.x with KWin | Wayland, layer-shell | Existing edge overlay, monitor selection, stacking, and hover controls | Previously supported integration; preserved by regression tests |
-| Other non-GNOME layer-shell compositors | Wayland, layer-shell | Same overlay requests; compositor policies can differ | Implemented; desktop testing required |
-| Non-GNOME X11 desktops and WMs, including Xfce, MATE, Cinnamon, LXQt, Budgie, i3, and Openbox | X11 | Experimental edge overlay using window-manager placement and stacking hints | Implemented; desktop testing required |
-| Other non-GNOME Wayland desktops and WMs, or sessions without the gtk-layer-shell binding | Wayland, normal window | Shortcut-driven show/hide; compositor manages the window | Implemented; desktop testing required |
-| GNOME | X11 or Wayland | Outside supported scope | Intentionally excluded |
+| Other layer-shell compositors, including the Sway test target | Wayland, layer-shell | Same overlay requests; compositor policies can differ | Implemented; native session testing pending |
+| Other X11 desktops and WMs, including Xfce, MATE, Cinnamon, LXQt, Budgie, i3, and Openbox | X11 | Experimental edge overlay using window-manager placement and stacking hints | Implemented; native session testing pending |
+| Other Wayland desktops and WMs without layer-shell or its GTK binding | Wayland, normal window | App-menu/shortcut launch; compositor manages the window | Implemented; native session testing pending |
+| Windows with MSYS2 UCRT64 | Win32, normal window | Start-menu launch, native user paths, local command transport | Experimental implementation; native session testing pending |
 
 The new paths have automated policy, geometry, and fake-window API coverage,
 plus isolated GTK widget tests on Broadway or Xvfb. These checks do not verify
@@ -77,9 +81,30 @@ real compositor protocols, panel stacking, focus policy, or every desktop in
 the table. The table records implementation targets, not a claim that all
 Linux desktops have been tested.
 
-Sway is awaiting a manual session test. The
-[contributor checklist](CONTRIBUTING.md#manual-sway-check) covers the remaining
-overlay, focus, monitor, and suspend checks.
+GNOME, Sway, and Windows are awaiting native session tests. Contributor
+[manual checks](CONTRIBUTING.md#manual-desktop-checks) cover launch, focus,
+draft preservation, and desktop-specific behavior.
+
+### GNOME quick start
+
+Run the [Linux installer](#install-on-linux), then open **CornerNote** from
+the app menu or run `corner-note launch`. Launch starts the daemon if needed
+and shows the note; launching an already-open note keeps it visible. Closing
+the window hides it and preserves its draft. `corner-note toggle` remains
+available to switch between visible and hidden states while the daemon runs.
+Use the header's **Quit** button to exit the daemon. A nonempty draft prompts
+for confirmation; cancelling keeps the draft and the app open.
+
+For a global shortcut, open **Settings → Keyboard → View and Customize
+Shortcuts → Custom Shortcuts**, add **CornerNote**, and set its command to
+`corner-note launch`. Choose an unused key combination. The launch command
+also works when the daemon is stopped. These settings follow the
+[GNOME shortcut guide](https://help.gnome.org/gnome-help/keyboard-shortcuts-set).
+
+GNOME's integration uses a decorated normal window on both display protocols.
+It has no hover tab or slide animation; placement, monitor, and stacking
+controls are disabled, with saved values retained. The installer accepts
+GNOME and skips the optional layer-shell dependency.
 
 ### X11 overlay
 
@@ -99,14 +124,17 @@ above-window hints only while expanded for `auto`, and above-window hints
 throughout for `overlay`. Their relationship to panels, fullscreen windows,
 and workspace rules depends on the WM.
 
-### Normal Wayland window
+### Normal windows
 
-If layer-shell or its binding is unavailable, CornerNote starts hidden. Run
-`corner-note toggle` or use your configured global shortcut to open it, then
-toggle again or close the window to hide it. Hiding preserves the current
-draft and keeps the daemon running.
+GNOME, Windows, and Wayland sessions without layer-shell use normal windows.
+A daemon started at login stays hidden until opened. Use the app menu or
+`corner-note launch` to start and show CornerNote. `corner-note show` presents
+an existing daemon's window, and `corner-note toggle` switches its visibility.
+Closing the window hides it, preserves the current draft, and keeps the
+daemon running. The header's **Quit** button exits the daemon, with an inline
+discard confirmation when the draft is nonempty. Cancelling preserves it.
 
-This fallback has no hover tab or slide animation. The compositor controls
+Normal windows have no hover tab or slide animation. The desktop controls
 position, monitor selection, and stacking, so the corresponding settings are
 disabled; existing values are preserved for a later overlay session. Note
 editing, History, appearance, settings, and saving remain available. Moving
@@ -141,7 +169,7 @@ for the current status.
 **Krohnkite workaround:** Set CornerNote's **Stacking** mode to **Always above
 panels** (`overlay`).
 
-## Install
+## Install on Linux
 
 ```sh
 git clone --depth 1 https://github.com/ChecksMc/Cornernote-for-KDE-Plasma.git
@@ -170,11 +198,66 @@ uses the current checkout, so keep this repository in place after installing.
 Remove the service and launchers with `./uninstall.sh`. This preserves your
 settings by default; use `./uninstall.sh --purge-config` to delete them too.
 
-Use `corner-note toggle` to open or close CornerNote. Bind that command in
-your desktop's global-shortcut settings or your WM's keybinding configuration,
-with a shortcut such as Meta+N or F12. On KDE, open **System Settings →
-Shortcuts → Add New → Command or URL**. CornerNote does not register or replace
-global keybindings automatically.
+Open **CornerNote** from your app menu, or use `corner-note launch` to start
+and show it. Bind `corner-note launch` in your desktop's global-shortcut
+settings to open it even while stopped. Bind `corner-note toggle` instead if
+you want a running daemon to alternate between open and closed. On KDE, open
+**System Settings → Shortcuts → Add New → Command or URL**. CornerNote does
+not register or replace global keybindings automatically.
+
+## Install on Windows (experimental)
+
+Keep a clone or extracted source checkout in a permanent folder. Install
+[MSYS2](https://www.msys2.org/), open its **UCRT64** terminal, and update with
+`pacman -Syu` (reopen the terminal and repeat if requested). Then install the
+GTK 3 Python runtime:
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-python \
+  mingw-w64-ucrt-x86_64-python-gobject \
+  mingw-w64-ucrt-x86_64-python-cairo mingw-w64-ucrt-x86_64-gtk3
+```
+
+This uses the official [GTK Windows setup](https://www.gtk.org/docs/installations/windows/)
+and [PyGObject Windows setup](https://pygobject.gnome.org/getting_started.html#windows)
+with CornerNote's GTK 3 dependency.
+
+Open PowerShell in the checkout and run:
+
+```powershell
+.\install-windows.ps1
+```
+
+To specify the MSYS2 location and enable optional login startup:
+
+```powershell
+.\install-windows.ps1 -Msys2Root C:\msys64 -Autostart
+```
+
+The script checks the existing runtime, preserves settings, and creates a
+**CornerNote** Start-menu shortcut. It also creates command wrappers under
+`%LOCALAPPDATA%\CornerNote\bin` without changing PATH. Open the Start-menu
+shortcut to start and show the note, or use PowerShell:
+
+```powershell
+& "$env:LOCALAPPDATA\CornerNote\bin\corner-note.cmd" launch
+```
+
+The shortcut uses `pythonw.exe` through a bootstrap that sets the GTK runtime
+environment. `-Autostart` adds a per-user Startup shortcut for the hidden
+daemon. Installation never starts or restarts the daemon. Keep both
+the source checkout and MSYS2 runtime in place.
+
+Settings are in `%APPDATA%\CornerNote\config.json`; local command endpoint
+metadata is in `%LOCALAPPDATA%\CornerNote\cornernote.sock`. Windows IPC uses
+authenticated loopback TCP on a dynamically assigned port, with its token in
+a file restricted to the current Windows user. The `.sock` file holds
+metadata, rather than a Unix socket.
+
+To remove the Windows launchers, save your draft, choose **Quit**, then run
+`.\uninstall-windows.ps1`. Add `-PurgeConfig` to remove default settings too.
+The uninstaller preserves vault notes and the source checkout, and does not
+stop a running daemon.
 
 ## Updates
 
@@ -205,23 +288,26 @@ operation. It never forces a reset and does not edit settings or vault files
 outside the checkout. ZIP installations cannot use the built-in updater;
 download the latest source and rerun `install.sh`, or switch to a Git clone.
 
-After installation, CornerNote keeps running with your current draft. To use
-the new version, save your note, then restart the daemon:
+After installing an update, CornerNote keeps running with your current draft.
+To use the new version, save your note, then restart the daemon. On Linux with
+systemd:
 
 ```sh
 systemctl --user restart cornernote
 ```
 
-For login-autostart installations, save your note, then log out and back
-in. Updates never restart the daemon automatically; restarting clears any
-unsaved in-memory draft.
+For login-autostart installations, save your note, then log out and back in.
+On Windows, save your draft, choose **Quit**, and reopen CornerNote from Start.
+Updates never restart the daemon automatically; restarting clears any unsaved
+in-memory draft.
 
 ## Use
 
 - With an overlay backend, hover the exposed paper tab to open it. Moving the
   pointer away collapses it. In the normal-window fallback, use your shortcut.
-- Press Meta+N (or your configured shortcut) to open and focus the note. The
-  shortcut toggles the forced-open state.
+- Use the app menu or your configured shortcut to open and focus the note.
+  `launch` starts it if needed and always shows it; `toggle` alternates the
+  forced-open state of a running daemon.
 - Enter in the title field moves focus to the note body.
 - Submit normally to append a dated heading and draft to the configured
   quick-notes file. To append to another Markdown file, enter its path as the
@@ -265,10 +351,11 @@ remain visible in the app and preserve the text for retry.
 
 ## Configuration
 
-Open the overlay and press the gear button for the in-app settings page, or
-edit `${XDG_CONFIG_HOME:-~/.config}/cornernote/config.json` (normally
-`~/.config/cornernote/config.json`). If `CORNERNOTE_CONFIG` is set, that file
-is used instead. Settings are written atomically. The full template and
+Open CornerNote and press the gear button for the settings page. On Linux,
+the config is `${XDG_CONFIG_HOME:-~/.config}/cornernote/config.json` (normally
+`~/.config/cornernote/config.json`); on Windows it is
+`%APPDATA%\CornerNote\config.json`. `CORNERNOTE_CONFIG` overrides either
+location. Settings are written atomically. The full template and
 defaults are in [`config.example.json`](config.example.json). `note_filename` supports
 `{date}` and `{title}` substitutions, for example `QuickNotes.md` or
 `{date}.md`. Date tags accept `today`, `tomorrow`, weekday names, `in N days`,
@@ -313,17 +400,18 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 
 ## Files
 
-- `src/main.py` — GTK frontend and Linux application assembly
+- `src/main.py` — GTK frontend and application assembly
+- `src/runtime.py`, `src/launcher.py` — host services and start-or-show launch
 - `src/desktop.py` — layer-shell, X11, and normal-window GTK integrations
 - `src/desktop_contract.py` — window backend interface and capability data
 - `src/desktop_policy.py` — display capability selection and placement geometry
-- `src/session_policy.py` — current Linux desktop support restriction
+- `src/session_policy.py` — GNOME session identification for managed windows
 - `src/host_contract.py`, `src/linux_glib.py` — lifecycle interfaces and Linux
   logind/signal adapters with explicit cleanup
 - `src/state.py` — draft buffer and note interaction state machine
 - `src/note_service.py` — shared draft submission and successful-write reset
 - `src/config.py` — defaults, validation, migrations, and atomic configuration
-- `src/paths.py` — injectable path interface and existing Linux path rules
+- `src/paths.py` — injectable Linux and Windows path providers
 - `src/palette.py` — built-in/custom palettes and optional Plasma/Pywal readers
 - `src/style.py` — GTK CSS and compatibility exports for older imports
 - `src/settings_view.py` — settings controls, monitor choices, and vault folder picker
@@ -331,32 +419,38 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 - `src/ipc_protocol.py` — shared command dispatch and transport interface
 - `src/ipc.py` — Unix socket transport and CLI client
 - `src/ipc_glib.py` — GLib watch adapter with owned transport cleanup
+- `src/windows_ipc.py`, `src/windows_glib.py` — authenticated local Windows
+  transport, GTK command dispatch, and lifecycle adapters
 - `src/obsidian.py` — safe Markdown path selection and append writer
 - `src/markdown_render.py` — Markdown text and formatting ranges
 - `src/markdown_view.py` — GTK formatting for the editor and rendered views
 - `src/history.py` — saved vault note discovery and bounded read-only loading
+- `src/windows_files.py` — Windows History reads verified against native file handles
 - `src/history_view.py` — searchable saved-note browser and formatted viewer
 - `src/updater.py` — Git upstream checks and fast-forward-only source updates
 - `src/update_view.py` — manual update controls and opt-in automatic installation
 - `corner-note` — IPC command-line client and standalone update commands
 - `install.sh` — multi-distro dependency and user installation
 - `uninstall.sh` — removes startup entries and launchers, optionally config
+- `install-windows.ps1`, `uninstall-windows.ps1` — per-user Windows setup/removal
 - `packaging/bundle.py` — builds a distributable `CornerNote.zip` (sources
   only; no docs media)
 
 Configuration, note submission, window management, paths, local commands, and
-session lifecycle now have separate modules or interfaces. A future frontend
-or host can reuse the note core and supply its own adapters. This prepares
-for later GNOME or Windows work; neither is enabled or supported by the
-shipped Linux entry point. See the
+session lifecycle have separate modules or interfaces. GNOME and Windows use
+these boundaries to share the note core with the existing overlays. Future
+frontends can supply their own adapters. See the
 [architecture guide](CONTRIBUTING.md#architecture-and-new-hosts).
 
 ## Development and troubleshooting
 
 Run `python3 src/main.py` from the checkout to see errors in a terminal. In a
 second terminal use `./corner-note toggle`. Inspect service logs with
-`journalctl --user -u cornernote -f`. The socket defaults to
-`$XDG_RUNTIME_DIR/cornernote.sock`, which is private to the login session.
+`journalctl --user -u cornernote -f` on Linux. Its Unix socket defaults to
+`$XDG_RUNTIME_DIR/cornernote.sock`, private to the login session. `launch`
+startup diagnostics go to `daemon.log` beside the chosen config file. On
+Windows this is normally `%APPDATA%\CornerNote\daemon.log`; the windowless
+bootstrap also writes `%LOCALAPPDATA%\CornerNote\cornernote.log`.
 
 With the layer-shell backend and **Above panels while open** (`auto`) stacking,
 the note moves to the overlay layer after it finishes sliding open and back
@@ -369,8 +463,10 @@ state.
 CornerNote listens for systemd-logind sleep and wake notifications. On resume,
 the layer-shell backend recreates its surface and the X11 backend reapplies
 placement, keeping the in-memory draft intact. The normal-window backend
-leaves window management to the compositor. If the system bus is unavailable,
-the app continues to run but cannot perform this resume recovery.
+leaves window management to the desktop. If the Linux system bus is
+unavailable, the app continues to run but cannot perform this resume recovery.
+Windows currently has no power-event subscription; its managed window does
+not require layer-surface recreation.
 
 ## Roadmap / Known Limitations
 
@@ -379,9 +475,10 @@ to Qt and grows desktop support through tested platform integrations. The
 first v2.0.0 increment separates window management from the GTK interface,
 adds the experimental X11 backend and managed Wayland fallback, and broadens
 installation beyond KDE. A second increment separates configuration, note
-submission, transport, path policy, and Linux lifecycle adapters from their
-consumers. The Qt interface port and real-desktop verification remain to be
-done. Current support remains limited to non-GNOME Linux sessions.
+submission, transport, path policy, and lifecycle adapters from their
+consumers. GNOME now has a managed-window integration, and Windows has
+experimental paths, local IPC, and installation. The Qt interface port and
+native GNOME, Sway, and Windows session verification remain to be done.
 
 - **v2.0.0 — Qt and cross-desktop foundations:** port the current KDE interface
   to Qt, separate desktop/compositor-specific behavior from the core app, and

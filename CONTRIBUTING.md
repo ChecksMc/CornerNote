@@ -1,22 +1,27 @@
 # Contributing
 
-Run CornerNote from a checkout in a non-GNOME X11 or Wayland session after
-installing the dependencies listed in the README. gtk-layer-shell is optional
-and used only for Wayland overlays:
+On Linux, run CornerNote from a checkout in an X11 or Wayland session after
+installing the dependencies listed in the README. GNOME uses a normal window;
+gtk-layer-shell is optional and used only for other Wayland overlays:
 
 ```sh
 python3 src/main.py
 ```
 
-Run the headless suite with pytest:
+In another terminal, use `./corner-note show` to open the running window.
+On Windows, use the generated MSYS2 UCRT64 launchers from the README setup so
+the DLL and typelib environment is available.
+
+Run the headless suite with pytest (use the UCRT64 Python on Windows):
 
 ```sh
 python3 -m pytest tests/
 ```
 
-The suite covers session policy and placement without GTK, window integrations
-with fake APIs, and installer behavior in temporary directories. It does not
-connect to the live daemon or modify the installed app.
+The suite covers desktop selection and placement without GTK, window
+integrations with fake APIs, command transports, and installer behavior in
+temporary directories. It does not connect to the live daemon or modify the
+installed app. Native GNOME, Sway, and Windows session testing is still pending.
 
 GTK integration tests are optional and use a separate test display. They need
 GTK 3, PyGObject, and Cairo, but do not need gtk-layer-shell. Start GTK's
@@ -46,7 +51,7 @@ all-workspace behavior.
 When verifying a new desktop or WM, record its version, display backend,
 monitor layout, and any required rules. Check hover and shortcut focus, open
 and collapsed stacking, monitor selection, suspend/resume, and draft
-preservation. For a normal Wayland window, check show/hide and preserved
+preservation. For a normal window, check show/hide, Quit, and preserved
 disabled preferences instead of overlay features. Update the README matrix
 only with what was actually tested; keep unverified targets marked as such.
 
@@ -56,11 +61,12 @@ GIF is about 480 px wide) because every clone downloads them.
 
 The source modules are:
 
-- `src/main.py` — GTK interface and Linux application assembly.
+- `src/main.py` — GTK interface and application assembly.
+- `src/runtime.py`, `src/launcher.py` — host service selection and start/show launch.
 - `src/desktop.py` — GTK layer-shell, X11, and normal-window integrations.
 - `src/desktop_contract.py` — `DesktopBackend`, `BackendFactory`, and capability data.
 - `src/desktop_policy.py` — display capability selection and placement geometry.
-- `src/session_policy.py` — current Linux support policy, including the GNOME restriction.
+- `src/session_policy.py` — GNOME identification for managed-window behavior.
 - `src/host_contract.py`, `src/linux_glib.py` — lifecycle interfaces and Linux adapters.
 - `src/state.py` — draft buffer and note interaction state machine.
 - `src/note_service.py` — shared draft submission through the existing note writers.
@@ -69,9 +75,12 @@ The source modules are:
 - `src/palette.py`, `src/style.py` — palette data/readers and GTK CSS rendering.
 - `src/ipc_protocol.py`, `src/ipc.py`, `src/ipc_glib.py` — command protocol,
   Unix transport/client, and GLib watch adapter.
+- `src/windows_ipc.py`, `src/windows_glib.py` — authenticated loopback transport,
+  GTK-thread command dispatch, and Windows lifecycle adapters.
 - `src/settings_view.py` — settings controls, monitor choices, and vault folder picker.
 - `src/style_editor.py` — appearance editor and live preview.
 - `src/history.py`, `src/history_view.py` — saved-note discovery and browser.
+- `src/windows_files.py` — native Windows handle checks for History reads.
 - `src/markdown_render.py`, `src/markdown_view.py` — Markdown rendering.
 - `src/updater.py`, `src/update_view.py` — Git updates and their controls.
 
@@ -85,15 +94,18 @@ Keep dependencies directed toward the shared core and interfaces. Drafts,
 submission, Markdown, configuration, and command dispatch must not import a
 frontend or native window API. Frontends call that core and depend on
 `DesktopBackend` and lifecycle contracts; host adapters implement those
-contracts using native APIs. `main.py` currently assembles the GTK frontend
-with Linux adapters and applies the Linux session policy. Desktop capability
-selection itself has no GNOME restriction or environment lookup.
+contracts using native APIs. `main.py` assembles the GTK frontend and
+`runtime.py` selects Linux or Windows host services. The desktop adapter
+chooses a normal window for GNOME and Win32, with capability-based overlays
+on other Linux displays. Pure display capability selection has no desktop
+environment lookup.
 
 `note_service.submit(config, state)` writes the current draft and resets state
 only after success. Frontends copy their controls into state before calling
 it, then refresh the controls after success. Config loading accepts
 `load_config(path, paths=provider)`; the explicit path wins, and `PathProvider`
-supplies expansion and a default location. Linux defaults remain unchanged.
+supplies expansion and a default location. `LinuxPaths` preserves XDG defaults;
+`WindowsPaths` uses the Windows user profile and application-data locations.
 When reusing the GTK frontend, pass that chosen file to
 `CornerNote(config, config_path=path)` so settings save to the same destination.
 `style.py` keeps older exports for compatibility; new core imports should use
@@ -110,7 +122,8 @@ To add a frontend or host:
 3. Reuse command dispatch from `ipc_protocol.py` and provide a `CommandServer`
    transport for the host. `ipc_glib.start_server()` accepts a transport
    factory for GLib-compatible transports; another event loop needs its own
-   adapter. Keep `corner-note toggle` behavior consistent.
+   adapter. Preserve `toggle` and idempotent `show`; `launch` belongs to the
+   client and starts a daemon only when needed before sending `show`.
 4. Supply lifecycle subscriptions with idempotent `close()` cleanup. Sleep
    monitors deliver plain booleans through `SleepMonitorFactory`; Unix
    signals and logind details belong in the Linux adapter. Clean up callbacks
@@ -119,16 +132,42 @@ To add a frontend or host:
    packaging, startup, and shortcuts, then verify real desktop behavior before
    updating the compatibility matrix.
 
-These interfaces allow future GNOME or Windows integrations to be developed
-separately. They do not provide those integrations today: the current entry
-point and installer still target non-GNOME Linux, and only `LinuxPaths` ships.
-The Qt frontend also remains planned work.
+The shipped GNOME normal-window and experimental Windows adapters now use
+these interfaces. Windows dispatches authenticated loopback commands back to
+the GTK thread; its sleep subscription currently emits no power events.
+Managed windows do not need layer-surface recovery. The Qt frontend remains
+planned work.
 
-## Manual Sway check
+## Manual desktop checks
 
-Sway testing is pending; automated GTK tests do not replace this session test.
-Record the Sway version, backend reported at startup, output layout, and any
-custom rules, then check:
+Native session checks below are pending. Record the OS/desktop version,
+backend reported at startup, display/output layout, and any custom rules.
+
+### GNOME
+
+- Install, open CornerNote from the app menu with the daemon stopped, and
+  launch it again while visible. Confirm both launches show the same draft.
+- Set the `corner-note launch` custom shortcut described in the README. Check
+  focus from another app, titlebar close/hide, reopening, and draft retention
+  on Wayland and X11. Verify overlay-only settings stay disabled and retain
+  their values.
+- Save to a temporary test vault; check History, appearance, and suspend/resume.
+  Confirm **Quit** cancels safely with a draft or exits after confirmation.
+
+### Windows
+
+- Install against MSYS2 UCRT64, including paths with spaces. Verify the
+  Start-menu shortcut starts and shows the note without a console window.
+- Reopen, toggle, close/hide, and Quit with a draft; confirm cancellation keeps
+  the text. Test saving to a temporary vault, History, appearance, and the
+  `%APPDATA%` config and `%LOCALAPPDATA%` endpoint/log locations.
+- Check optional Startup, sleep/resume, duplicate launch handling, and local
+  command authentication. Run the uninstaller after quitting and confirm
+  default settings remain unless `-PurgeConfig` is selected.
+
+### Sway
+
+Automated GTK tests do not replace this session test:
 
 - Start the daemon in the Sway session and run `corner-note toggle`. Confirm
   it reports `layer-shell`, opens with keyboard focus, and toggles closed.

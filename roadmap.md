@@ -7,11 +7,12 @@ Keep the release milestones and their order aligned between both documents.
 ## v2.0.0 — Qt and cross-desktop foundations
 
 CornerNote currently uses GTK 3 with separate window-management backends for
-layer-shell Wayland, experimental X11 overlays, and normal Wayland windows.
+layer-shell Wayland, experimental X11 overlays, GNOME normal windows on
+Wayland/X11, and experimental Windows normal windows.
 The Qt port and wider desktop support are related work, but a toolkit change
-alone cannot provide the same overlay behavior on every compositor. Target
-non-GNOME Linux desktops and standalone window managers; GNOME is outside the
-supported scope.
+alone cannot provide the same overlay behavior on every compositor. GNOME is
+a priority target through its normal-window workflow; Windows now has an
+experimental host integration alongside Linux desktops and window managers.
 
 - Port the current KDE interface to Qt while preserving the quick-note
   workflow, keyboard controls, settings, themes, and Obsidian file behavior.
@@ -43,7 +44,7 @@ supported scope.
   hidden and uses the existing toggle command to show or hide the draft;
   hover, edge placement, monitor selection, and stacking are unavailable.
   Disabled settings retain their existing values.
-- Broadened installation to non-GNOME X11 and Wayland sessions, made
+- Broadened installation to X11 and Wayland sessions, made
   gtk-layer-shell optional, and added startup selection for graphical-session
   services, XDG autostart, and standalone WM startup instructions.
 - Published the [implementation and verification matrix](README.md#desktop-compatibility).
@@ -55,26 +56,43 @@ supported scope.
 
 - Separated configuration persistence, palette data/readers, and GTK CSS.
   Injected path policy now exposes the existing Linux defaults through
-  `PathProvider` and `LinuxPaths`; a synthetic provider tests the boundary
-  without claiming another operating system is supported.
+  `PathProvider` and `LinuxPaths`; synthetic providers test the boundary
+  independently of Linux-specific expansion.
 - Extracted shared draft submission so frontends reuse the existing writers
   and clear drafts only after a successful write.
 - Defined window and lifecycle interfaces, including backend-owned focus and
   subscriptions with explicit cleanup. Display capability selection is
-  separate from the current Linux GNOME restriction.
+  separate from desktop identification and host behavior.
 - Separated command dispatch and the server interface from Unix socket
   transport and GLib watches. Moved logind and Unix signal handling into a
   Linux lifecycle adapter. The GTK entry point assembles these integrations.
 - Added a [contributor architecture guide](CONTRIBUTING.md#architecture-and-new-hosts)
   for supplying future frontend, window, path, transport, and lifecycle
-  adapters. These boundaries permit later GNOME or Windows work without
-  enabling either platform in the current release.
+  adapters. The GNOME and Windows integrations below now use these boundaries.
+
+### GNOME and Windows increment — implemented, native verification pending
+
+- Added a dedicated GNOME managed window on Wayland and X11, with decorations,
+  normal desktop placement, and draft-preserving close/hide. Overlay controls
+  are disabled with their values retained. Linux installation accepts GNOME
+  and skips the optional layer-shell dependency there.
+- Added `show` and start-or-show `launch` commands. App-menu and Start-menu
+  launchers open the existing note or start the daemon first. Repeated launch
+  keeps a visible note open; `toggle` retains its existing behavior.
+- Added a managed-window **Quit** action with draft confirmation, separate
+  from titlebar close/hide.
+- Added an experimental GTK Win32 backend, Windows application-data paths,
+  authenticated local command transport, GTK-thread dispatch, and per-user
+  MSYS2 UCRT64 PowerShell installation/removal. Optional startup remains
+  explicit. Installation preserves existing settings and running drafts.
+- Documented GNOME shortcut setup and Windows runtime/install steps. Native
+  GNOME, Sway, and Windows session checks remain pending; automated policy,
+  transport, and widget tests do not establish native desktop verification.
 
 The Qt interface port remains open. Verify the new backends on actual desktop
-sessions while continuing the interface port. Sway is awaiting a manual
-session test; automated backend/widget checks do not mark it verified. Current
-runtime support remains non-GNOME Linux; future GNOME or Windows integrations
-need their own adapters, support policy, packaging, and verification.
+sessions while continuing the interface port. Prioritize GNOME launch/focus,
+draft preservation, and shortcut behavior; then record Sway overlay and
+Windows install/runtime results in the compatibility matrix.
 
 ## v2.1.0 — Draft tabs and recovery
 
