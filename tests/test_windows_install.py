@@ -79,7 +79,7 @@ def test_windows_installer_persists_only_explicit_preference_and_keeps_unknown_s
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(path.read_text(encoding="utf-8")) == dict(settings, autostart=False)
-    assert list(tmp_path.iterdir()) == [path]
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
 
 
 def test_windows_preference_atomic_failure_preserves_config(tmp_path):
@@ -91,7 +91,7 @@ def test_windows_preference_atomic_failure_preserves_config(tmp_path):
         with pytest.raises(OSError, match="disk unavailable"):
             exec(compile(startup_preference_script(), "<installer preference>", "exec"), {})
     assert path.read_bytes() == before
-    assert list(tmp_path.iterdir()) == [path]
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
 
 
 @pytest.mark.parametrize("arguments,target,expected", [
