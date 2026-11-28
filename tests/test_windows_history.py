@@ -23,7 +23,7 @@ class FileAPI:
         self.closed = []
 
     def open(self, _path):
-        self.descriptor = os.open(self.path, os.O_RDONLY)
+        self.descriptor = os.open(self.path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         return self.descriptor
 
     def attributes(self, handle):
@@ -42,7 +42,7 @@ class FileAPI:
 
 def test_verified_file_transfers_ownership_to_the_read_stream(tmp_path):
     note = tmp_path / "note.md"
-    note.write_text("# Markdown\n")
+    note.write_bytes(b"# Markdown\n")
     api = FileAPI(note)
     with windows_files.open_note(tmp_path, Path("note.md"), api=api) as stream:
         assert stream.read() == b"# Markdown\n"
