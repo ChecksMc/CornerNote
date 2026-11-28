@@ -1,8 +1,10 @@
 """Installer integration checks with an isolated home and stub system tools."""
 
 from pathlib import Path
+import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -31,6 +33,7 @@ class InstallTests(unittest.TestCase):
             (self.bin / name).symlink_to(shutil.which(name))
         self.write_tool("sudo", 'exec "$@"\n')
         self.write_tool("python3", '''printf 'python %s\\n' "$*" >> "$INSTALL_LOG"
+if [[ "${1:-}" == - ]]; then exec "$INSTALL_TEST_PYTHON" "$@"; fi
 case "$*" in
   *GtkLayerShell*) test -f "$LAYER_READY" ;;
   *) test -f "$GTK_READY" ;;
@@ -53,6 +56,7 @@ case "$*" in
     printf '%s\\n' "$MANAGER_ENVIRONMENT" ;;
   '--user is-active --quiet graphical-session.target') test "$GRAPHICAL_ACTIVE" = 1 ;;
   '--user is-active --quiet cornernote.service') test "$DAEMON_ACTIVE" = 1 ;;
+  '--user enable cornernote.service') test "${ENABLE_FAIL:-0}" != 1 ;;
   *) exit 0 ;;
 esac
 ''')
@@ -67,6 +71,7 @@ esac
             "OPTIONAL_INSTALL_FAIL": "0", "CORE_INSTALL_FAIL": "0",
             "MANAGER_AVAILABLE": "0", "MANAGER_ENVIRONMENT": "",
             "GRAPHICAL_ACTIVE": "0", "DAEMON_ACTIVE": "0",
+            "INSTALL_TEST_PYTHON": sys.executable,
         }
         Path(self.env["GTK_READY"]).touch()
 
@@ -75,9 +80,9 @@ esac
         path.write_text("#!/bin/bash\n" + body)
         path.chmod(0o755)
 
-    def run_installer(self, **updates):
+    def run_installer(self, *arguments, **updates):
         env = self.env | updates
-        result = subprocess.run(["/bin/bash", str(self.project / "install.sh")],
+        result = subprocess.run(["/bin/bash", str(self.project / "install.sh"), *arguments],
                                 env=env, text=True, capture_output=True, timeout=10)
         self.output = result.stdout + result.stderr
         log = Path(env["INSTALL_LOG"])
@@ -114,6 +119,66 @@ esac
         self.assertEqual(config.read_text(), '{"default_vault_path": "keep-this"}')
         self.assertIn("window-manager configuration", self.output)
         self.assertIn("WM does not process XDG autostart", self.output)
+
+    def test_no_autostart_flag_preserves_settings_and_disables_future_service_login(self):
+        config = self.home / "config/cornernote/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"default_vault_path": "keep", "unknown": {"a": 2}}))
+        self.service.parent.mkdir(parents=True)
+        self.service.write_text("old unit")
+        wants = self.service.parent / "graphical-session.target.wants"
+        wants.mkdir()
+        (wants / "cornernote.service").symlink_to(self.service)
+        self.autostart.parent.mkdir(parents=True)
+        self.autostart.write_text("old entry")
+        self.assert_installed(self.run_installer(
+            "--no-autostart", MANAGER_AVAILABLE="1", MANAGER_ENVIRONMENT="DISPLAY=:9",
+            GRAPHICAL_ACTIVE="1", DAEMON_ACTIVE="1"))
+        self.assertTrue(self.service.exists())
+        self.assertFalse(self.autostart.exists())
+        self.assertFalse((wants / "cornernote.service").exists())
+        self.assertIn("systemctl --user disable cornernote.service", self.commands)
+        self.assertNotIn("systemctl --user enable", self.commands)
+        self.assertEqual(json.loads(config.read_text()),
+                         {"default_vault_path": "keep", "unknown": {"a": 2}, "autostart": False})
+
+    def test_saved_preference_is_respected_on_reinstall(self):
+        config = self.home / "config/cornernote/config.json"
+        config.parent.mkdir(parents=True)
+        for preference in (False, True, None):
+            with self.subTest(preference=preference):
+                config.write_text(json.dumps({"autostart": preference, "unknown": "keep"}))
+                before = config.read_bytes()
+                self.assert_installed(self.run_installer())
+                self.assertEqual(self.autostart.exists(), preference is not False)
+                self.assertEqual(config.read_bytes(), before)
+
+    def test_autostart_flag_overrides_saved_false_and_persists(self):
+        self.assert_installed(self.run_installer("--no-autostart"))
+        self.assertFalse(self.autostart.exists())
+        self.assert_installed(self.run_installer("--autostart"))
+        self.assertTrue(self.autostart.exists())
+        config = self.home / "config/cornernote/config.json"
+        self.assertIs(json.loads(config.read_text())["autostart"], True)
+
+    def test_autostart_preference_is_not_persisted_after_service_change_failure(self):
+        config = self.home / "config/cornernote/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"autostart": false, "unknown": "keep"}')
+        before = config.read_bytes()
+        result = self.run_installer(
+            "--autostart", MANAGER_AVAILABLE="1", MANAGER_ENVIRONMENT="DISPLAY=:9",
+            GRAPHICAL_ACTIVE="1", ENABLE_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_conflicting_or_unknown_arguments_fail_before_installing(self):
+        for arguments in (("--autostart", "--no-autostart"), ("--unknown",)):
+            with self.subTest(arguments=arguments):
+                result = self.run_installer(*arguments)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Usage:", self.output)
+                self.assertFalse((self.home / ".local/bin").exists())
 
     def test_gnome_desktop_and_session_variants_install_without_layer_shell(self):
         for session_type in ("x11", "wayland"):

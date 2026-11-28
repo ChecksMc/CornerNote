@@ -14,10 +14,14 @@ restarts a daemon, changes machine PATH, or requires administrator access.
 [CmdletBinding()]
 param(
     [string]$Msys2Root,
-    [switch]$Autostart
+    [switch]$Autostart,
+    [switch]$NoAutostart
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Autostart -and $NoAutostart) {
+    throw 'Choose either -Autostart or -NoAutostart.'
+}
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Run install-windows.ps1 from PowerShell on Windows.'
 }
@@ -105,6 +109,56 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) {
     Copy-Item -LiteralPath (Join-Path $ProjectDir 'config.example.json') -Destination $ConfigPath
 }
 
+# Use the runtime's JSON support so unknown and nested settings are retained.
+# This helper is also executable on other hosts for preference regression tests.
+$StartupPreference = @'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+action, filename, requested = sys.argv[1:4]
+path = Path(filename)
+settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+if not isinstance(settings, dict):
+    raise ValueError("Configuration root must be an object")
+if requested not in ("true", "false", "keep"):
+    raise ValueError("Unknown startup preference")
+if action == "read":
+    saved = settings.get("autostart")
+    enabled = (requested == "true" if requested != "keep"
+               else saved if isinstance(saved, bool) else sys.argv[4] == "true")
+    print("true" if enabled else "false")
+elif action == "write" and requested != "keep":
+    settings["autostart"] = requested == "true"
+    fd, temporary = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(settings, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+else:
+    raise ValueError("Unknown startup preference action")
+'@
+$Startup = [Environment]::GetFolderPath('Startup')
+$StartupShortcut = Join-Path $Startup 'CornerNote.lnk'
+$RequestedAutostart = if ($Autostart) { 'true' } elseif ($NoAutostart) { 'false' } else { 'keep' }
+$ExistingStartup = if (Test-Path -LiteralPath $StartupShortcut -PathType Leaf) { 'true' } else { 'false' }
+# Pass source through stdin so Windows PowerShell's legacy native argument
+# quoting cannot strip Python string literals from a multiline -c argument.
+$AutostartValue = $StartupPreference | & $PythonExe - read $ConfigPath $RequestedAutostart $ExistingStartup
+if ($LASTEXITCODE -ne 0) { throw 'Could not read the CornerNote startup preference.' }
+$StartAtLogin = $AutostartValue -eq 'true'
+
 # Base64-encoded JSON keeps spaces, quotes, Unicode, dollar signs, and CMD
 # metacharacters in checkout paths out of generated Python source syntax.
 $BootstrapConfig = @{ repository = $ProjectDir; ucrt_bin = $UcrtBin } | ConvertTo-Json -Compress
@@ -169,19 +223,30 @@ $Shortcut.WorkingDirectory = $ProjectDir
 $Shortcut.Description = 'Open CornerNote (start it if needed)'
 $Shortcut.Save()
 
-if ($Autostart) {
-    $Startup = [Environment]::GetFolderPath('Startup')
+if ($StartAtLogin) {
     [IO.Directory]::CreateDirectory($Startup) | Out-Null
-    $Shortcut = $Shell.CreateShortcut((Join-Path $Startup 'CornerNote.lnk'))
+    $Shortcut = $Shell.CreateShortcut($StartupShortcut)
     $Shortcut.TargetPath = $PythonwExe
     $Shortcut.Arguments = '"' + $BootstrapPath + '" --daemon'
     $Shortcut.WorkingDirectory = $ProjectDir
     $Shortcut.Description = 'Start CornerNote at login'
     $Shortcut.Save()
+} elseif (Test-Path -LiteralPath $StartupShortcut) {
+    if (-not (Test-Path -LiteralPath $StartupShortcut -PathType Leaf)) {
+        throw "Cannot remove the startup entry because it is not a file: $StartupShortcut"
+    }
+    Remove-Item -LiteralPath $StartupShortcut -Force
+}
+
+# Save explicit choices only after creating/removing the startup entry succeeds.
+if ($RequestedAutostart -ne 'keep') {
+    $StartupPreference | & $PythonExe - write $ConfigPath $RequestedAutostart
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the CornerNote startup preference.' }
 }
 
 Write-Host "Installed CornerNote for the current user using $PythonExe"
 Write-Host 'Open CornerNote from the Start menu. An existing daemon was left running.'
 Write-Host "Command-line client: $BinDir\corner-note.cmd"
 Write-Host "Settings: $ConfigPath"
+Write-Host "Start at login: $StartAtLogin"
 Write-Host 'Keep this checkout in place. Uninstall with .\uninstall-windows.ps1.'

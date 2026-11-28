@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -38,6 +39,59 @@ def bootstrap_template():
     match = re.search(r"\$Bootstrap = @'\n(.*?)\n'@", source, flags=re.DOTALL)
     assert match is not None, "Installer must provide its Python launcher"
     return match.group(1)
+
+
+def startup_preference_script():
+    source = (ROOT / "install-windows.ps1").read_text(encoding="utf-8")
+    match = re.search(r"\$StartupPreference = @'\n(.*?)\n'@", source, flags=re.DOTALL)
+    assert match is not None, "Installer must provide its executable preference helper"
+    return match.group(1)
+
+
+@pytest.mark.parametrize("saved,existing,requested,expected", [
+    (None, False, "keep", False), (None, True, "keep", True),
+    (False, True, "keep", False), (True, False, "keep", True),
+    (False, False, "true", True), (True, True, "false", False),
+])
+def test_windows_installer_uses_saved_preferences_and_legacy_startup(
+    tmp_path, saved, existing, requested, expected,
+):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"autostart": saved, "unknown": {"value": "ü"}}), encoding="utf-8")
+    before = path.read_bytes()
+    result = subprocess.run(
+        [sys.executable, "-c", startup_preference_script(), "read", str(path),
+         requested, "true" if existing else "false"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ("true" if expected else "false")
+    assert path.read_bytes() == before
+
+
+def test_windows_installer_persists_only_explicit_preference_and_keeps_unknown_settings(tmp_path):
+    path = tmp_path / "config.json"
+    settings = {"autostart": None, "unknown": {"value": "ü"}, "default_vault_path": "kept"}
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-c", startup_preference_script(), "write", str(path), "false"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(path.read_text(encoding="utf-8")) == dict(settings, autostart=False)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_windows_preference_atomic_failure_preserves_config(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"autostart": true, "unknown": "keep"}', encoding="utf-8")
+    before = path.read_bytes()
+    with patch.object(sys, "argv", ["preference", "write", str(path), "false"]), \
+         patch.object(os, "replace", side_effect=OSError("disk unavailable")):
+        with pytest.raises(OSError, match="disk unavailable"):
+            exec(compile(startup_preference_script(), "<installer preference>", "exec"), {})
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("arguments,target,expected", [

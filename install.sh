@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+AUTOSTART_OVERRIDE=""
+if [[ $# == 1 && "${1}" == --autostart ]]; then
+  AUTOSTART_OVERRIDE=true
+elif [[ $# == 1 && "${1}" == --no-autostart ]]; then
+  AUTOSTART_OVERRIDE=false
+elif [[ $# != 0 ]]; then
+  echo "Usage: $0 [--autostart | --no-autostart]" >&2
+  exit 2
+fi
+
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/cornernote"
@@ -134,6 +144,25 @@ if [[ "${SESSION_TYPE}" == wayland && "${GNOME_SESSION}" == 0 ]] && ! layer_shel
   fi
 fi
 
+START_AT_LOGIN="$(python3 - "${CONFIG_DIR}/config.json" "${AUTOSTART_OVERRIDE}" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+try:
+    settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(settings, dict):
+        raise ValueError("configuration root must be an object")
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"Cannot read startup preference from {path}: {exc}")
+requested = sys.argv[2]
+saved = settings.get("autostart")
+enabled = requested == "true" if requested else (saved if isinstance(saved, bool) else True)
+print("1" if enabled else "0")
+PY
+)"
+
 mkdir -p "${BIN_DIR}" "${CONFIG_DIR}" "${APP_DIR}"
 if [[ ! -e "${CONFIG_DIR}/config.json" ]]; then
   install -m 0644 "${PROJECT_DIR}/config.example.json" "${CONFIG_DIR}/config.json"
@@ -218,8 +247,15 @@ WantedBy=graphical-session.target
 EOF
   rm -f "${AUTOSTART_DIR}/cornernote-daemon.desktop"
   systemctl --user daemon-reload
-  systemctl --user enable cornernote.service
-  if systemctl --user is-active --quiet cornernote.service; then
+  if [[ "${START_AT_LOGIN}" == 1 ]]; then
+    systemctl --user enable cornernote.service
+  else
+    systemctl --user disable cornernote.service
+    rm -f "${UNIT_DIR}/graphical-session.target.wants/cornernote.service"
+  fi
+  if [[ "${START_AT_LOGIN}" == 0 ]]; then
+    START_INSTRUCTIONS="${BIN_DIR}/corner-note launch (login startup is disabled)"
+  elif systemctl --user is-active --quiet cornernote.service; then
     # Never restart automatically: that would discard an unsaved draft.
     START_INSTRUCTIONS="systemctl --user restart cornernote  (save any open draft first)"
   else
@@ -234,8 +270,9 @@ else
     fi
     rm -f "${UNIT_DIR}/graphical-session.target.wants/cornernote.service"
   fi
-  mkdir -p "${AUTOSTART_DIR}"
-  cat > "${AUTOSTART_DIR}/cornernote-daemon.desktop" <<EOF
+  if [[ "${START_AT_LOGIN}" == 1 ]]; then
+    mkdir -p "${AUTOSTART_DIR}"
+    cat > "${AUTOSTART_DIR}/cornernote-daemon.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=CornerNote daemon
@@ -245,12 +282,49 @@ Terminal=false
 NoDisplay=true
 X-KDE-StartupNotify=false
 EOF
-  START_INSTRUCTIONS="Log out and back in, or run ${BIN_DIR}/cornernote-daemon"
+    START_INSTRUCTIONS="Log out and back in, or run ${BIN_DIR}/cornernote-daemon"
+  else
+    rm -f "${AUTOSTART_DIR}/cornernote-daemon.desktop"
+    START_INSTRUCTIONS="${BIN_DIR}/corner-note launch (login startup is disabled)"
+  fi
+fi
+
+# Commit an explicit preference only after startup-entry changes succeeded.
+if [[ -n "${AUTOSTART_OVERRIDE}" ]]; then
+  python3 - "${CONFIG_DIR}/config.json" "${AUTOSTART_OVERRIDE}" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+path = Path(sys.argv[1])
+settings = json.loads(path.read_text(encoding="utf-8"))
+if not isinstance(settings, dict):
+    raise SystemExit("Configuration root must be an object")
+settings["autostart"] = sys.argv[2] == "true"
+fd, temporary = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=path.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(settings, stream, indent=2, ensure_ascii=False)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+except BaseException:
+    try:
+        os.unlink(temporary)
+    except OSError:
+        pass
+    raise
+PY
 fi
 
 echo
 echo "Installed. Start it with: ${START_INSTRUCTIONS}"
 echo "Bind a global shortcut using your desktop settings or window-manager configuration."
-echo "Shortcut command: ${BIN_DIR}/corner-note toggle"
-echo "If your WM does not process XDG autostart, add ${BIN_DIR}/cornernote-daemon to its startup configuration."
+echo "Shortcut command: ${BIN_DIR}/corner-note launch"
+if [[ "${START_AT_LOGIN}" == 1 ]]; then
+  echo "If your WM does not process XDG autostart, add ${BIN_DIR}/cornernote-daemon to its startup configuration."
+fi
 echo "Uninstall with: ${PROJECT_DIR}/uninstall.sh"
