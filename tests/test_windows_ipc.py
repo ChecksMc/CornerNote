@@ -1,16 +1,19 @@
 """Authenticated Windows transport, tested with real loopback sockets."""
 
+import errno
 import json
 import os
 from pathlib import Path
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -69,7 +72,9 @@ class MetadataTests(unittest.TestCase):
         for data in ({}, {"protocol": "unknown"}, {"protocol": windows_ipc._PROTOCOL},
                      dict(json.loads(self.endpoint.serialize()), token="public"),
                      dict(json.loads(self.endpoint.serialize()), port=True),
-                     dict(json.loads(self.endpoint.serialize()), instance="not-an-instance")):
+                     dict(json.loads(self.endpoint.serialize()), instance="not-an-instance"),
+                     dict(json.loads(self.endpoint.serialize()), ownership={"scheme": "unknown"}),
+                     dict(json.loads(self.endpoint.serialize()), ownership={"scheme": "file-lock-v1", "identity": [True, 2]})):
             with self.subTest(data=data):
                 self.path.write_text(json.dumps(data))
                 with self.assertRaises(RuntimeError):
@@ -105,6 +110,75 @@ class MetadataTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             windows_ipc.LoopbackServer(self.path, Mock())
         self.assertEqual(self.path.read_bytes(), b"an unrelated file")
+
+
+class OwnershipTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "endpoint.json"
+
+    def acquire(self):
+        owner = windows_ipc._OwnershipLock.try_acquire(self.path)
+        self.assertIsNotNone(owner)
+        self.addCleanup(owner.close)
+        return owner
+
+    def test_ownership_is_exclusive_and_persistent_after_idempotent_close(self):
+        owner = self.acquire()
+        original_identity = owner.identity
+        self.assertIsNone(windows_ipc._OwnershipLock.try_acquire(self.path))
+        owner.close()
+        owner.close()
+        self.assertTrue(self.path.with_name(self.path.name + ".lock").exists())
+        replacement = self.acquire()
+        self.assertEqual(replacement.identity, original_identity)
+
+    def test_lock_file_identity_change_releases_acquired_descriptor(self):
+        owner = self.acquire()
+        owner.close()
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        info = lock_path.lstat()
+        changed = SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino + 1)
+        with patch.object(windows_ipc, "_safe_file_info", side_effect=[info, changed]):
+            with self.assertRaisesRegex(RuntimeError, "changed while locking"):
+                windows_ipc._OwnershipLock.try_acquire(self.path)
+        self.acquire()  # The failed attempt released the lock and descriptor.
+
+    def test_windows_locking_uses_nonblocking_byte_lock_and_unlock(self):
+        fake = SimpleNamespace(locking=Mock(), LK_NBLCK=21, LK_UNLCK=22)
+        with tempfile.TemporaryFile() as stream:
+            descriptor = stream.fileno()
+            stream.write(b"ownership")
+            stream.flush()
+            with patch.object(windows_ipc.sys, "platform", "win32"), \
+                    patch.dict(sys.modules, {"msvcrt": fake}):
+                self.assertTrue(windows_ipc._try_lock_descriptor(descriptor))
+                self.assertEqual(os.lseek(descriptor, 0, os.SEEK_CUR), 0)
+                windows_ipc._unlock_descriptor(descriptor)
+                self.assertEqual(fake.locking.call_args_list[0].args, (descriptor, 21, 1))
+                self.assertEqual(fake.locking.call_args_list[1].args, (descriptor, 22, 1))
+                fake.locking.side_effect = OSError(errno.EACCES, "locked")
+                self.assertFalse(windows_ipc._try_lock_descriptor(descriptor))
+                fake.locking.side_effect = OSError(errno.EIO, "lock failed")
+                with self.assertRaises(OSError):
+                    windows_ipc._try_lock_descriptor(descriptor)
+
+    def test_process_exit_releases_ownership_without_removing_sidecar(self):
+        source = str(Path(windows_ipc.__file__).parent)
+        code = ("import pathlib,sys,time; sys.path.insert(0,sys.argv[1]); "
+                "import windows_ipc; owner=windows_ipc._OwnershipLock.try_acquire(pathlib.Path(sys.argv[2])); "
+                "print('locked' if owner else 'busy', flush=True); time.sleep(30)")
+        process = subprocess.Popen([sys.executable, "-c", code, source, str(self.path)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), "locked")
+            self.assertIsNone(windows_ipc._OwnershipLock.try_acquire(self.path))
+        finally:
+            process.terminate()
+            process.communicate(timeout=5)
+        self.acquire()
+
 
 
 class LoopbackTests(unittest.TestCase):
@@ -187,6 +261,130 @@ class LoopbackTests(unittest.TestCase):
         self.assertNotEqual(self.path.read_bytes(), original)
         windows_ipc.send_command(self.path)
         self.handler.assert_called_once_with(b"toggle\n")
+
+    def restore_metadata_after_close(self, payload):
+        self.server.close()
+        with os.fdopen(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+            stream.write(payload)
+
+    def test_abandoned_lock_aware_metadata_needs_no_unreliable_tcp_probe(self):
+        original = self.path.read_bytes()
+        self.restore_metadata_after_close(original)
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("old port timed out")) as probe:
+            replacement = windows_ipc.LoopbackServer(self.path, self.handler)
+        self.addCleanup(replacement.close)
+        probe.assert_not_called()
+        self.assertNotEqual(self.path.read_bytes(), original)
+        windows_ipc.send_command(self.path)
+
+    def test_active_owner_is_preserved_even_when_network_would_time_out(self):
+        original = self.path.read_bytes()
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("busy daemon")) as probe:
+            with self.assertRaisesRegex(RuntimeError, "already running"):
+                windows_ipc.LoopbackServer(self.path, Mock())
+        probe.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(self.server.closed)
+
+    def test_legacy_timeout_keeps_metadata_and_releases_failed_start_lock(self):
+        legacy = json.loads(self.path.read_text())
+        legacy.pop("ownership")
+        original = json.dumps(legacy).encode()
+        self.restore_metadata_after_close(original)
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("unknown legacy daemon")):
+            with self.assertRaisesRegex(RuntimeError, "Cannot verify"):
+                windows_ipc.LoopbackServer(self.path, Mock())
+        self.assertEqual(self.path.read_bytes(), original)
+        owner = windows_ipc._OwnershipLock.try_acquire(self.path)
+        self.assertIsNotNone(owner)
+        owner.close()
+
+    def test_client_timeout_is_stale_only_with_proven_abandoned_ownership(self):
+        original = self.path.read_bytes()
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("live owner")):
+            with self.assertRaises(TimeoutError):
+                windows_ipc.send_command(self.path)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.restore_metadata_after_close(original)
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("abandoned owner")):
+            with self.assertRaisesRegex(ConnectionRefusedError, "no longer owns"):
+                windows_ipc.send_command(self.path)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_client_legacy_timeout_is_never_claimed_as_abandoned(self):
+        legacy = json.loads(self.path.read_text())
+        legacy.pop("ownership")
+        self.restore_metadata_after_close(json.dumps(legacy).encode())
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("legacy timeout")):
+            with self.assertRaises(TimeoutError):
+                windows_ipc.send_command(self.path)
+
+    def test_mismatched_lock_identity_cannot_reclaim_or_authorize_stale_timeout(self):
+        original = json.loads(self.path.read_text())
+        original["ownership"]["identity"][1] += 1
+        payload = json.dumps(original).encode()
+        self.restore_metadata_after_close(payload)
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("unknown owner")):
+            with self.assertRaisesRegex(RuntimeError, "no longer matches"):
+                windows_ipc.LoopbackServer(self.path, Mock())
+            with self.assertRaises(TimeoutError):
+                windows_ipc.send_command(self.path)
+        self.assertEqual(self.path.read_bytes(), payload)
+
+    def test_stale_metadata_change_during_reclaim_is_preserved(self):
+        original = self.path.read_bytes()
+        self.restore_metadata_after_close(original)
+        read_endpoint = windows_ipc.read_endpoint
+        count = 0
+
+        def replace_on_second_read(path):
+            nonlocal count
+            count += 1
+            if count == 2:
+                data = json.loads(self.path.read_text())
+                data["instance"] = "0" * 32
+                self.path.write_text(json.dumps(data))
+            return read_endpoint(path)
+
+        with patch.object(windows_ipc, "read_endpoint", side_effect=replace_on_second_read):
+            with self.assertRaisesRegex(RuntimeError, "changed during stale-file check"):
+                windows_ipc.LoopbackServer(self.path, Mock())
+        self.assertEqual(json.loads(self.path.read_text())["instance"], "0" * 32)
+
+    def test_client_timeout_does_not_reclassify_changed_metadata(self):
+        original = self.path.read_bytes()
+        self.restore_metadata_after_close(original)
+
+        def replace_then_timeout(*_args):
+            data = json.loads(self.path.read_text())
+            data["instance"] = "0" * 32
+            self.path.write_text(json.dumps(data))
+            raise TimeoutError("endpoint changed during request")
+
+        with patch.object(windows_ipc, "_request", side_effect=replace_then_timeout):
+            with self.assertRaises(TimeoutError):
+                windows_ipc.send_command(self.path)
+        self.assertEqual(json.loads(self.path.read_text())["instance"], "0" * 32)
+
+    def test_missing_lock_cannot_prove_stale_timeout_or_create_client_sidecar(self):
+        original = self.path.read_bytes()
+        self.restore_metadata_after_close(original)
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        lock_path.unlink()
+        with patch.object(windows_ipc, "_request", side_effect=TimeoutError("owner unknown")):
+            with self.assertRaises(TimeoutError):
+                windows_ipc.send_command(self.path)
+        self.assertFalse(lock_path.exists())
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_failed_socket_start_releases_ownership_for_retry(self):
+        self.server.close()
+        with patch.object(windows_ipc.socket, "socket", side_effect=OSError("test socket failure")):
+            with self.assertRaisesRegex(OSError, "test socket failure"):
+                windows_ipc.LoopbackServer(self.path, Mock())
+        replacement = windows_ipc.LoopbackServer(self.path, self.handler)
+        self.addCleanup(replacement.close)
+        windows_ipc.send_command(self.path)
 
     def test_handler_failure_does_not_stop_the_server(self):
         self.handler.side_effect = [ValueError("test failure"), b"ok\n"]

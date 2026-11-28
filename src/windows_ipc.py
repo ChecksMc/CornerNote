@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass, field
+import errno
 import hmac
 import json
 import logging
@@ -32,6 +33,8 @@ _MAX_METADATA_BYTES = 4096
 _MAX_FRAME_BYTES = 65 + MAX_COMMAND_BYTES
 _TIMEOUT = 1.5
 _SERVER_TIMEOUT = 0.5
+_LOCK_SCHEME = "file-lock-v1"
+_LOCK_MAGIC = b"cornernote-owner-lock-v1\n"
 
 
 @dataclass(frozen=True)
@@ -40,11 +43,14 @@ class Endpoint:
     token: str = field(repr=False)
     instance: str
     pid: int
+    lock_identity: tuple[int, int] | None = None
 
     def serialize(self) -> bytes:
-        return json.dumps({"protocol": _PROTOCOL, "port": self.port,
-                           "token": self.token, "instance": self.instance,
-                           "pid": self.pid}, separators=(",", ":")).encode("utf-8")
+        data = {"protocol": _PROTOCOL, "port": self.port, "token": self.token,
+                "instance": self.instance, "pid": self.pid}
+        if self.lock_identity is not None:
+            data["ownership"] = {"scheme": _LOCK_SCHEME, "identity": self.lock_identity}
+        return json.dumps(data, separators=(",", ":")).encode("utf-8")
 
 
 def _win_private_file(path: Path) -> int:
@@ -138,7 +144,7 @@ def _win_private_file(path: Path) -> int:
         if handle == ctypes.c_void_p(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT)
         except BaseException:
             kernel.CloseHandle(handle)
             raise
@@ -172,6 +178,93 @@ def _safe_file_info(path: Path) -> os.stat_result:
     return info
 
 
+def _try_lock_descriptor(descriptor: int) -> bool:
+    """Acquire one lifetime lock without waiting for another daemon."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+    return True
+
+
+def _unlock_descriptor(descriptor: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+
+class _OwnershipLock:
+    """A persistent sidecar whose file lock is released automatically on exit.
+
+    Never unlink the sidecar: removing it would let two processes lock two
+    different files under one pathname. Metadata records its file identity so
+    a missing or replaced sidecar cannot prove an old instance abandoned.
+    """
+
+    def __init__(self, descriptor: int, identity: tuple[int, int]) -> None:
+        self._descriptor: int | None = descriptor
+        self.identity = identity
+
+    @classmethod
+    def try_acquire(cls, endpoint_path: Path, *, create: bool = True) -> _OwnershipLock | None:
+        path = endpoint_path.with_name(endpoint_path.name + ".lock")
+        if create:
+            try:
+                descriptor = _create_private_file(path)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(_LOCK_MAGIC)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+        info = _safe_file_info(path)
+        flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        locked = False
+        try:
+            if _identity(os.fstat(descriptor)) != _identity(info):
+                raise RuntimeError(f"CornerNote ownership file changed while opening it: {path}")
+            if not _try_lock_descriptor(descriptor):
+                return None
+            locked = True
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            if os.read(descriptor, len(_LOCK_MAGIC) + 1) != _LOCK_MAGIC:
+                raise RuntimeError(f"Invalid CornerNote ownership file: {path}")
+            if _identity(_safe_file_info(path)) != _identity(info):
+                raise RuntimeError(f"CornerNote ownership file changed while locking it: {path}")
+            result = cls(descriptor, _identity(info))
+            descriptor = -1  # Transfer ownership to the returned handle.
+            return result
+        finally:
+            if descriptor != -1:
+                try:
+                    if locked:
+                        _unlock_descriptor(descriptor)
+                finally:
+                    os.close(descriptor)
+
+    def close(self) -> None:
+        descriptor, self._descriptor = self._descriptor, None
+        if descriptor is not None:
+            try:
+                _unlock_descriptor(descriptor)
+            finally:
+                os.close(descriptor)
+
+
 def read_endpoint(path: str | os.PathLike[str]) -> tuple[Endpoint, os.stat_result]:
     """Read bounded metadata; malformed or unsafe files are never replaced."""
     path = Path(path)
@@ -188,6 +281,17 @@ def read_endpoint(path: str | os.PathLike[str]) -> tuple[Endpoint, os.stat_resul
             raise ValueError("unsupported endpoint protocol")
         port, token = data.get("port"), data.get("token")
         instance, pid = data.get("instance"), data.get("pid")
+        ownership = data.get("ownership")
+        lock_identity = None
+        if ownership is not None:
+            if not isinstance(ownership, dict) or ownership.get("scheme") != _LOCK_SCHEME:
+                raise ValueError("unsupported ownership scheme")
+            identity = ownership.get("identity")
+            if not isinstance(identity, list) or len(identity) != 2 or any(
+                type(value) is not int or value < 0 for value in identity
+            ):
+                raise ValueError("invalid ownership file identity")
+            lock_identity = tuple(identity)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("invalid local port")
         if type(pid) is not int or pid < 1:
@@ -198,7 +302,7 @@ def read_endpoint(path: str | os.PathLike[str]) -> tuple[Endpoint, os.stat_resul
             raise ValueError("invalid daemon instance")
     except (ValueError, UnicodeError, TypeError) as exc:
         raise RuntimeError(f"Cannot read CornerNote endpoint {path}: {exc}") from exc
-    return Endpoint(port, token, instance, pid), info
+    return Endpoint(port, token, instance, pid, lock_identity), info
 
 
 def _recv_exact(connection: socket.socket, length: int, deadline: float) -> bytes:
@@ -238,24 +342,57 @@ def _request(endpoint: Endpoint, payload: bytes) -> bytes:
             raise RuntimeError(str(exc)) from exc
 
 
-def _remove_stale_endpoint(path: Path) -> None:
+def _unlink_unchanged_endpoint(path: Path, endpoint: Endpoint, info: os.stat_result) -> None:
+    current, current_info = read_endpoint(path)
+    if _identity(current_info) != _identity(info) or current != endpoint:
+        raise RuntimeError(f"CornerNote endpoint changed during stale-file check: {path}")
+    path.unlink()
+
+
+def _remove_stale_endpoint(path: Path, ownership: _OwnershipLock) -> None:
     try:
         endpoint, info = read_endpoint(path)
     except FileNotFoundError:
         return
+    if endpoint.lock_identity is not None:
+        if endpoint.lock_identity != ownership.identity:
+            raise RuntimeError(f"CornerNote ownership file no longer matches endpoint: {path}")
+        # We hold this same file's exclusive lock. Its prior daemon has exited
+        # or finished closing, regardless of how Windows reports its old port.
+        _unlink_unchanged_endpoint(path, endpoint, info)
+        return
     try:
         response = _request(endpoint, b"ping\n")
     except ConnectionRefusedError:
-        current = _safe_file_info(path)
-        if _identity(current) != _identity(info):
-            raise RuntimeError(f"CornerNote endpoint changed during stale-file check: {path}")
-        path.unlink()
+        _unlink_unchanged_endpoint(path, endpoint, info)
         return
     except OSError as exc:
+        # Legacy metadata has no lifetime lock, so a timeout cannot distinguish
+        # a dead port from a busy live daemon. Preserve it conservatively.
         raise RuntimeError(f"Cannot verify existing CornerNote daemon: {exc}") from exc
     if response == b"pong\n":
         raise RuntimeError(f"CornerNote is already running at {path}")
     raise RuntimeError("Existing CornerNote endpoint could not be authenticated; refusing to replace it")
+
+
+def _owner_is_abandoned(path: Path, endpoint: Endpoint, info: os.stat_result) -> bool:
+    if endpoint.lock_identity is None:
+        return False
+    try:
+        ownership = _OwnershipLock.try_acquire(path, create=False)
+    except (OSError, RuntimeError):
+        return False
+    if ownership is None:
+        return False
+    try:
+        if ownership.identity != endpoint.lock_identity:
+            return False
+        current, current_info = read_endpoint(path)
+        return current == endpoint and _identity(current_info) == _identity(info)
+    except (OSError, RuntimeError):
+        return False
+    finally:
+        ownership.close()
 
 
 class LoopbackServer:
@@ -270,11 +407,15 @@ class LoopbackServer:
         self._listener: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._owned_file: os.stat_result | None = None
+        self._ownership: _OwnershipLock | None = None
         self.endpoint: Endpoint | None = None
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _remove_stale_endpoint(self.path)
         staging = self.path.with_name(self.path.name + "." + secrets.token_hex(16) + ".tmp")
         try:
+            self._ownership = _OwnershipLock.try_acquire(self.path)
+            if self._ownership is None:
+                raise RuntimeError(f"CornerNote is already running at {self.path} (ownership locked)")
+            _remove_stale_endpoint(self.path, self._ownership)
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._listener = listener
             if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -283,7 +424,7 @@ class LoopbackServer:
             listener.settimeout(0.2)
             listener.listen(8)
             self.endpoint = Endpoint(listener.getsockname()[1], secrets.token_hex(32),
-                                     secrets.token_hex(16), os.getpid())
+                                     secrets.token_hex(16), os.getpid(), self._ownership.identity)
             descriptor = _create_private_file(staging)
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(self.endpoint.serialize())
@@ -361,29 +502,34 @@ class LoopbackServer:
         if self._stop.is_set():
             return
         self._stop.set()
-        with self._lock:
-            active, self._active = self._active, None
-        for connection in (active, self._listener):
-            if connection is not None:
+        try:
+            with self._lock:
+                active, self._active = self._active, None
+            for connection in (active, self._listener):
+                if connection is not None:
+                    try:
+                        connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    connection.close()
+            self._listener = None
+            if self._thread is not None and self._thread is not threading.current_thread():
+                self._thread.join(timeout=2)
+            owned, self._owned_file = self._owned_file, None
+            if owned is not None:
                 try:
-                    connection.shutdown(socket.SHUT_RDWR)
-                except OSError:
+                    endpoint, info = read_endpoint(self.path)
+                    if _identity(info) == _identity(owned) and endpoint == self.endpoint:
+                        self.path.unlink()
+                except FileNotFoundError:
                     pass
-                connection.close()
-        self._listener = None
-        if self._thread is not None and self._thread is not threading.current_thread():
-            self._thread.join(timeout=2)
-        owned, self._owned_file = self._owned_file, None
-        if owned is not None:
-            try:
-                endpoint, info = read_endpoint(self.path)
-                if _identity(info) == _identity(owned) and endpoint == self.endpoint:
-                    self.path.unlink()
-            except FileNotFoundError:
-                pass
-            except RuntimeError:
-                # Preserve replacements, including an unrelated regular file.
-                pass
+                except RuntimeError:
+                    # Preserve replacements, including an unrelated regular file.
+                    pass
+        finally:
+            ownership, self._ownership = self._ownership, None
+            if ownership is not None:
+                ownership.close()
 
 
 def send_command(endpoint_path: str | os.PathLike[str], command: str = "toggle") -> None:
@@ -391,8 +537,14 @@ def send_command(endpoint_path: str | os.PathLike[str], command: str = "toggle")
     payload = (command + "\n").encode("utf-8")
     if len(payload) > MAX_COMMAND_BYTES:
         raise ValueError("CornerNote IPC command is too large")
-    endpoint, _info = read_endpoint(endpoint_path)
-    response = _request(endpoint, payload)
+    path = Path(endpoint_path)
+    endpoint, info = read_endpoint(path)
+    try:
+        response = _request(endpoint, payload)
+    except TimeoutError as exc:
+        if _owner_is_abandoned(path, endpoint, info):
+            raise ConnectionRefusedError("CornerNote daemon no longer owns this endpoint") from exc
+        raise
     if response != b"ok\n":
         raise RuntimeError(response.decode("utf-8", "replace").strip() or "daemon did not acknowledge command")
 
