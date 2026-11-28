@@ -48,6 +48,7 @@ class CornerNote(Gtk.Window):
     def __init__(
         self, config: Config, *, backend_factory: BackendFactory | None = None,
         config_path: str | Path | None = None,
+        autostart_manager: Any = None,
     ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.config = config
@@ -76,6 +77,7 @@ class CornerNote(Gtk.Window):
         self._updating_append_controls = False
         self._title_was_filepath = False
         self._quit_pending = False
+        self.autostart_manager = autostart_manager
 
         self.set_title("CornerNote")
         self.set_name("cornernote")
@@ -258,6 +260,8 @@ class CornerNote(Gtk.Window):
             self._show_status,
             self._on_folder_popup,
             self._on_chooser_changed,
+            on_autostart_change=self._save_autostart_preference,
+            autostart_manager=self.autostart_manager,
         )
         self.page_stack.add_named(self.settings_page, "settings")
         self.history_page = HistoryPage()
@@ -495,6 +499,11 @@ class CornerNote(Gtk.Window):
         save_config(updated, self.config_path)
         self.config.update(updated)
         self._refresh_css()
+
+    def _save_autostart_preference(self, enabled: bool) -> None:
+        updated = dict(self.config, autostart=enabled)
+        save_config(updated, self.config_path)
+        self.config.update(updated)
 
     def _on_chooser_changed(self, opened: bool) -> None:
         """Keep the overlay open while a file or appearance picker is active."""

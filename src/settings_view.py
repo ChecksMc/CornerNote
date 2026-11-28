@@ -12,6 +12,7 @@ from config import Config
 from desktop_policy import BackendSelection
 from style_editor import StyleEditor
 from update_view import UpdatePanel
+from autostart_view import AutostartPanel
 
 
 class SettingsPage(Gtk.Box):
@@ -26,6 +27,9 @@ class SettingsPage(Gtk.Box):
         on_status: Callable[[str], None],
         on_popup: Callable[[Any, Any], None],
         on_chooser_changed: Callable[[bool], None],
+        *,
+        on_autostart_change: Callable[[bool], None],
+        autostart_manager: Any = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.get_style_context().add_class("cn-settings")
@@ -134,6 +138,15 @@ class SettingsPage(Gtk.Box):
         )
         self.appearance_expander.add(self.style_editor)
         self.content.pack_start(self.appearance_expander, False, False, 0)
+
+        self.startup_expander = Gtk.Expander(label="Startup")
+        self.startup_panel = AutostartPanel(on_autostart_change, autostart_manager)
+        self.startup_expander.add(self.startup_panel)
+        self.startup_expander.connect(
+            "notify::expanded",
+            lambda expander, _property: self.startup_panel.refresh() if expander.get_expanded() else None,
+        )
+        self.content.pack_start(self.startup_expander, False, False, 0)
 
         updates = Gtk.Expander(label="Updates")
         self.update_panel = UpdatePanel(on_status)

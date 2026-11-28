@@ -63,13 +63,14 @@ class GtkUiTests(unittest.TestCase):
                 self.app.Gtk.main_iteration_do(False)
             time.sleep(0.005)
 
-    def make_window(self, *, backend_factory=None, config_path=None, **settings):
+    def make_window(self, *, backend_factory=None, config_path=None, autostart_manager=None, **settings):
         config = dict(self.style.DEFAULTS,
                       default_vault_path=self.temp.name,
                       theme_source="fallback")
         config.update(settings)
         self.window = self.app.CornerNote(
             config, backend_factory=backend_factory, config_path=config_path,
+            autostart_manager=autostart_manager,
         )
         self.settle()
         return self.window
@@ -291,6 +292,46 @@ class GtkUiTests(unittest.TestCase):
         self.assertEqual(window.config_path, destination)
         self.assertTrue(destination.is_file())
         self.assertFalse((Path(self.temp.name) / "config.json").exists())
+
+    def test_startup_changes_apply_without_touching_the_current_draft(self):
+        manager = Mock()
+        manager.get_status.return_value = SimpleNamespace(enabled=True, available=True, detail="Start at login is enabled.")
+        manager.set_enabled.return_value = SimpleNamespace(enabled=False, available=True, detail="Start at login is disabled.")
+        window = self.make_window(autostart_manager=manager)
+        window.title_entry.set_text("Keep running")
+        window.content_buffer.set_text("Do not discard this draft")
+        draft = replace(window.state.draft)
+        window.force_open()
+        window._show_settings()
+        manager.get_status.assert_not_called()
+        window.settings_page.startup_expander.set_expanded(True)
+        panel = window.settings_page.startup_panel
+        self.wait_for(lambda: not panel.busy)
+        self.assertTrue(panel.enabled.get_active())
+        panel.enabled.set_active(False)
+        panel.apply_button.clicked()
+        self.wait_for(lambda: not panel.busy)
+        manager.set_enabled.assert_called_once_with(False)
+        self.assertIs(window.config["autostart"], False)
+        self.assertIs(self.style.load_config(window.config_path)["autostart"], False)
+        self.assertEqual(window.state.draft, draft)
+        self.assertTrue(window.get_visible())
+
+    def test_failed_startup_change_does_not_save_a_false_preference(self):
+        manager = Mock()
+        manager.get_status.return_value = SimpleNamespace(enabled=True, available=True, detail="Enabled")
+        manager.set_enabled.side_effect = RuntimeError("Startup permission denied")
+        window = self.make_window(autostart_manager=manager)
+        panel = window.settings_page.startup_panel
+        panel.refresh()
+        self.wait_for(lambda: not panel.busy)
+        panel.enabled.set_active(False)
+        panel.apply()
+        self.wait_for(lambda: not panel.busy)
+        self.assertIn("permission denied", panel.status.get_text())
+        self.assertTrue(panel.enabled.get_active())
+        self.assertIsNone(window.config["autostart"])
+        self.assertFalse(window.config_path.exists())
 
     def test_daemon_releases_resources_on_loop_exit_and_partial_startup(self):
         # Exercise the composition root without opening a daemon or its socket.
