@@ -21,7 +21,9 @@ python3 -m pytest tests/
 The suite covers desktop selection and placement without GTK, window
 integrations with fake APIs, command transports, and installer behavior in
 temporary directories. It does not connect to the live daemon or modify the
-installed app. Native GNOME, Sway, and Windows session testing is still pending.
+installed app. User feedback confirms GNOME behavior and Fedora Wayland
+Sway/Niri sessions. The reported Windows CI failures have source fixes;
+native CI rerun and manual testing remain pending.
 
 GTK integration tests are optional and use a separate test display. They need
 GTK 3, PyGObject, and Cairo, but do not need gtk-layer-shell. Start GTK's
@@ -63,6 +65,8 @@ The source modules are:
 
 - `src/main.py` — GTK interface and application assembly.
 - `src/runtime.py`, `src/launcher.py` — host service selection and start/show launch.
+- `src/autostart.py`, `src/autostart_view.py` — login integration status/changes
+  and the independent **Apply startup** settings action.
 - `src/desktop.py` — GTK layer-shell, X11, and normal-window integrations.
 - `src/desktop_contract.py` — `DesktopBackend`, `BackendFactory`, and capability data.
 - `src/desktop_policy.py` — display capability selection and placement geometry.
@@ -138,10 +142,21 @@ the GTK thread; its sleep subscription currently emits no power events.
 Managed windows do not need layer-surface recovery. The Qt frontend remains
 planned work.
 
+Startup changes apply the installed integration first and persist the
+`autostart` boolean only after success. `null` retains installer defaults:
+Linux startup on; Windows retains an existing Startup shortcut or stays opt-in.
+Test that service/XDG/Windows Startup changes never start, stop, or restart
+the daemon and that reinstalling respects saved choices. The control does not
+edit manually configured WM startup commands.
+
 ## Manual desktop checks
 
-Native session checks below are pending. Record the OS/desktop version,
-backend reported at startup, display/output layout, and any custom rules.
+The user confirmed GNOME behaves as expected, without specifying its session
+type or version. Sway and Niri were confirmed on Fedora Wayland with the same
+existing installation. Windows still awaits a manual test; native CI has
+failed and fixes are in progress. Use these checklists for detailed follow-up
+and regression checks, recording versions, the reported backend, output layout,
+and custom rules rather than assuming every item was covered by user feedback.
 
 ### GNOME
 
@@ -164,12 +179,15 @@ backend reported at startup, display/output layout, and any custom rules.
 - Check optional Startup, sleep/resume, duplicate launch handling, and local
   command authentication. Run the uninstaller after quitting and confirm
   default settings remain unless `-PurgeConfig` is selected.
+- Check **Start at login → Apply startup**, all three `autostart` CLI actions,
+  `-Autostart`/`-NoAutostart`, and preference retention on reinstallation.
 
-### Sway
+### Sway and Niri
 
-Automated GTK tests do not replace this session test:
+The same existing installation worked in both Fedora Wayland sessions.
+Further compositor checks should record the active backend and cover:
 
-- Start the daemon in the Sway session and run `corner-note toggle`. Confirm
+- Start the daemon in the selected session and run `corner-note toggle`. Confirm
   it reports `layer-shell`, opens with keyboard focus, and toggles closed.
 - Hover the collapsed tab, type a draft, move away, and reopen. Confirm the
   draft survives and the open/closed stacking choices behave as requested.
@@ -177,4 +195,8 @@ Automated GTK tests do not replace this session test:
   output and after connecting or disconnecting one.
 - Suspend and resume, then reopen the draft. Check settings, History, and a
   save to a temporary test vault. Record any focus, panel, or surface failures
-  before marking Sway verified in the matrix.
+  alongside the existing user-confirmed result in the matrix.
+- Toggle **Start at login** using **Apply startup**, then reinstall with and
+  without `--no-autostart`/`--autostart`. Confirm future-login entries follow
+  the saved choice while the running daemon and draft remain intact. Any
+  manually added WM startup command must be managed separately.

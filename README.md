@@ -27,8 +27,9 @@ Obsidian vault, with a screen-edge overlay where supported.
 
 > **Port in progress:** the existing Plasma Wayland integration is preserved.
 > GNOME now has a normal-window integration on Wayland and X11; Windows has an
-> experimental native GTK integration. New desktop paths still need native
-> session testing. The interface uses GTK 3; the Qt port remains planned. See
+> experimental native GTK integration. User feedback confirms GNOME behavior
+> and Fedora Wayland sessions with Sway and Niri. Windows testing and fixes
+> remain in progress. The interface uses GTK 3; the Qt port remains planned. See
 > the [compatibility matrix](#desktop-compatibility).
 
 
@@ -68,12 +69,14 @@ token.
 
 | Desktop / window manager | Display and backend | Behavior | Verification status |
 | --- | --- | --- | --- |
-| GNOME, including Ubuntu GNOME | Wayland or X11, normal window | App-menu/shortcut launch, standard window controls, draft-preserving hide | Implemented; native session testing pending |
+| GNOME | Normal window; Wayland and X11 integrations implemented | App-menu/shortcut launch, standard window controls, draft-preserving hide | User reports expected behavior; session type and version unspecified |
 | KDE Plasma 5.x / 6.x with KWin | Wayland, layer-shell | Existing edge overlay, monitor selection, stacking, and hover controls | Previously supported integration; preserved by regression tests |
-| Other layer-shell compositors, including the Sway test target | Wayland, layer-shell | Same overlay requests; compositor policies can differ | Implemented; native session testing pending |
+| Sway on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Niri |
+| Niri on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Sway |
+| Hyprland and other layer-shell compositors | Wayland, layer-shell | Same overlay requests; compositor policies can differ | Implemented; native session testing pending |
 | Other X11 desktops and WMs, including Xfce, MATE, Cinnamon, LXQt, Budgie, i3, and Openbox | X11 | Experimental edge overlay using window-manager placement and stacking hints | Implemented; native session testing pending |
 | Other Wayland desktops and WMs without layer-shell or its GTK binding | Wayland, normal window | App-menu/shortcut launch; compositor manages the window | Implemented; native session testing pending |
-| Windows with MSYS2 UCRT64 | Win32, normal window | Start-menu launch, native user paths, local command transport | Experimental implementation; native session testing pending |
+| Windows with MSYS2 UCRT64 | Win32, normal window | Start-menu launch, native user paths, local command transport | Experimental; reported CI failures addressed in source, native rerun and manual test pending |
 
 The new paths have automated policy, geometry, and fake-window API coverage,
 plus isolated GTK widget tests on Broadway or Xvfb. These checks do not verify
@@ -81,9 +84,12 @@ real compositor protocols, panel stacking, focus policy, or every desktop in
 the table. The table records implementation targets, not a claim that all
 Linux desktops have been tested.
 
-GNOME, Sway, and Windows are awaiting native session tests. Contributor
-[manual checks](CONTRIBUTING.md#manual-desktop-checks) cover launch, focus,
-draft preservation, and desktop-specific behavior.
+Sway and Niri were confirmed on Fedora Wayland using the same existing
+installation. GNOME was reported to behave as expected, with its session type
+and version unrecorded. The reported Windows CI failures have source fixes;
+a native CI rerun and manual testing remain pending. Contributor
+[manual checks](CONTRIBUTING.md#manual-desktop-checks) cover further launch,
+focus, draft-preservation, and desktop-specific checks.
 
 ### GNOME quick start
 
@@ -185,7 +191,7 @@ manager, creates a user-level launcher, and preserves existing settings. It
 copies `config.example.json` to `~/.config/cornernote/config.json` only if no
 config exists.
 
-It enables a systemd user service when `graphical-session.target` is active
+When login startup is enabled, it uses a systemd user service when `graphical-session.target` is active
 and the user manager has the current display environment, including an
 explicit `XAUTHORITY` on X11. Otherwise it creates an XDG login-autostart entry.
 Follow the printed start command:
@@ -194,6 +200,11 @@ Follow the printed start command:
 not process XDG autostart, add the latter command to its startup configuration.
 Installation never restarts a running daemon or discards its draft. The daemon
 uses the current checkout, so keep this repository in place after installing.
+
+To install without login startup, run `./install.sh --no-autostart`. Use
+`./install.sh --autostart` to enable it explicitly. Both choices are saved;
+a normal reinstall respects the saved preference. A fresh Linux installation
+keeps the existing startup-enabled default.
 
 Remove the service and launchers with `./uninstall.sh`. This preserves your
 settings by default; use `./uninstall.sh --purge-config` to delete them too.
@@ -248,6 +259,10 @@ environment. `-Autostart` adds a per-user Startup shortcut for the hidden
 daemon. Installation never starts or restarts the daemon. Keep both
 the source checkout and MSYS2 runtime in place.
 
+Use `-NoAutostart` to disable login startup explicitly. Reinstallation respects
+the saved choice; with no saved choice it retains an existing Startup
+shortcut or leaves startup off, preserving the Windows opt-in default.
+
 Settings are in `%APPDATA%\CornerNote\config.json`; local command endpoint
 metadata is in `%LOCALAPPDATA%\CornerNote\cornernote.sock`. Windows IPC uses
 authenticated loopback TCP on a dynamically assigned port, with its token in
@@ -258,6 +273,29 @@ To remove the Windows launchers, save your draft, choose **Quit**, then run
 `.\uninstall-windows.ps1`. Add `-PurgeConfig` to remove default settings too.
 The uninstaller preserves vault notes and the source checkout, and does not
 stop a running daemon.
+
+## Start at login
+
+Open the **Startup** settings section, select or clear **Start at login**, and
+choose **Apply startup**. This updates the installed login integration and
+saves the preference independently of **Save settings**. The current daemon
+and draft stay open; the change affects future logins. The section reads the
+actual installed startup status when opened.
+
+The same control is available without a running daemon:
+
+```sh
+corner-note autostart status
+corner-note autostart enable
+corner-note autostart disable
+```
+
+On Windows, use the installed `corner-note.cmd` wrapper from the path above.
+The control manages CornerNote's systemd user service, XDG autostart entry,
+or Windows Startup shortcut. If you separately added a daemon command to a
+Sway, Niri, i3, or other WM configuration, remove that command manually when
+disabling startup. Switching between the confirmed Sway/Niri sessions used
+the same CornerNote installation.
 
 ## Updates
 
@@ -402,6 +440,8 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 
 - `src/main.py` — GTK frontend and application assembly
 - `src/runtime.py`, `src/launcher.py` — host services and start-or-show launch
+- `src/autostart.py`, `src/autostart_view.py` — installed login-startup
+  management and independent settings control
 - `src/desktop.py` — layer-shell, X11, and normal-window GTK integrations
 - `src/desktop_contract.py` — window backend interface and capability data
 - `src/desktop_policy.py` — display capability selection and placement geometry
@@ -477,8 +517,12 @@ adds the experimental X11 backend and managed Wayland fallback, and broadens
 installation beyond KDE. A second increment separates configuration, note
 submission, transport, path policy, and lifecycle adapters from their
 consumers. GNOME now has a managed-window integration, and Windows has
-experimental paths, local IPC, and installation. The Qt interface port and
-native GNOME, Sway, and Windows session verification remain to be done.
+experimental paths, local IPC, and installation. GNOME and Fedora Wayland
+Sway/Niri have user confirmation; Windows fixes and manual testing remain.
+
+The next planned checkpoint is experimental **v2.0.0rc1**, after the Windows
+fixes and testing. It will still use GTK 3; the Qt goal remains open. Draft
+autosave and recovery are the next priority after that checkpoint.
 
 - **v2.0.0 — Qt and cross-desktop foundations:** port the current KDE interface
   to Qt, separate desktop/compositor-specific behavior from the core app, and

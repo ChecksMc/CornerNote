@@ -1,5 +1,19 @@
 # Unreleased
 
+Target checkpoint: experimental **v2.0.0rc1** after Windows fixes and testing.
+The candidate is planned, with GTK 3 still in use and the Qt port open. Draft
+autosave/recovery is the next planned priority after that checkpoint.
+
+## Verification
+
+- User-confirmed Fedora Wayland operation on Sway and Niri with the same
+  existing installation.
+- GNOME was reported to behave as expected; session type and version were
+  not specified.
+- Windows manual testing is pending. The reported native CI failures have
+  source fixes and need a native rerun; X11 overlays, Hyprland, and other
+  untested targets remain unverified.
+
 ## Added
 
 - The first v2.0.0 portability increment separates GTK window management from
@@ -32,6 +46,13 @@
 - Experimental Windows integration: GTK Win32 normal window, Windows user
   paths, authenticated loopback command transport, GTK-thread dispatch, and
   per-user PowerShell setup for MSYS2 UCRT64 with optional Startup.
+- **Start at login** with a separate **Apply startup** action and
+  `corner-note autostart status|enable|disable`. Changes update installed
+  startup entries and save a preference without stopping the current daemon.
+  Reinstallations respect the preference; Linux provides
+  `--no-autostart`/`--autostart`, and Windows provides
+  `-NoAutostart`/`-Autostart`. Manually configured WM startup commands remain
+  under the user's control.
 
 ## Changed
 
@@ -46,12 +67,21 @@
   change a running daemon's visibility through the desktop or WM's own
   configuration. No global keybindings are installed.
 
+## Fixed
+
+- Windows path expansion no longer resolves a home/runtime directory for
+  unrelated variables. Atomic-save tests compare file identity rather than
+  alternate path spellings from MSYS2.
+- Windows local IPC holds a lifetime ownership lock. Abandoned endpoints can
+  be reclaimed even when Windows reports a connection timeout; a live daemon
+  or an uncertain legacy endpoint is left intact.
+
 ## Limitations
 
 - The interface still uses GTK 3. The Qt port and verification on additional
   real desktops and WMs remain open v2.0.0 work.
-- Native GNOME, Sway, and Windows session tests remain pending. Windows is
-  experimental and requires an existing MSYS2 UCRT64 runtime.
+- Windows remains experimental and requires an existing MSYS2 UCRT64 runtime;
+  its native CI and manual verification remain open.
 - Normal windows have no hover tab or slide animation; the desktop
   controls placement, output selection, and stacking. X11 hints can be
   overridden by the WM.

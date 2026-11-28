@@ -70,7 +70,7 @@ experimental host integration alongside Linux desktops and window managers.
   for supplying future frontend, window, path, transport, and lifecycle
   adapters. The GNOME and Windows integrations below now use these boundaries.
 
-### GNOME and Windows increment — implemented, native verification pending
+### GNOME and Windows increment — implemented, verification in progress
 
 - Added a dedicated GNOME managed window on Wayland and X11, with decorations,
   normal desktop placement, and draft-preserving close/hide. Overlay controls
@@ -85,14 +85,28 @@ experimental host integration alongside Linux desktops and window managers.
   authenticated local command transport, GTK-thread dispatch, and per-user
   MSYS2 UCRT64 PowerShell installation/removal. Optional startup remains
   explicit. Installation preserves existing settings and running drafts.
-- Documented GNOME shortcut setup and Windows runtime/install steps. Native
-  GNOME, Sway, and Windows session checks remain pending; automated policy,
-  transport, and widget tests do not establish native desktop verification.
+- Documented GNOME shortcut setup and Windows runtime/install steps. User
+  feedback confirms GNOME behaves as expected; its version and session type
+  were not specified. Fedora Wayland Sway and Niri were confirmed using the
+  same existing installation.
+- Windows manual testing is pending. The reported native CI failures have
+  source fixes and need a native rerun. X11 overlays, Hyprland, and other
+  untested combinations remain unverified; automated checks do not establish
+  native desktop behavior.
+- Added an independent **Start at login / Apply startup** control and
+  `corner-note autostart status|enable|disable`. Installed service, XDG entry,
+  or Windows Startup changes preserve the running daemon and save preferences
+  for reinstalls. Linux `--no-autostart`/`--autostart` and Windows
+  `-NoAutostart`/`-Autostart` provide explicit installer choices.
 
-The Qt interface port remains open. Verify the new backends on actual desktop
-sessions while continuing the interface port. Prioritize GNOME launch/focus,
-draft preservation, and shortcut behavior; then record Sway overlay and
-Windows install/runtime results in the compatibility matrix.
+### Experimental v2.0.0rc1 checkpoint — planned
+
+- Resolve the Windows failures and record Windows test results before
+  preparing the planned experimental release candidate.
+- Keep the candidate's GTK implementation explicit. The Qt interface port is
+  still open; this checkpoint does not complete that part of the v2.0.0 goal.
+- After the candidate, prioritize local draft autosave and recovery from the
+  v2.1.0 milestone. Preserve explicit Submit behavior for vault writes.
 
 ## v2.1.0 — Draft tabs and recovery
 
