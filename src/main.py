@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import ExitStack
 import os
-import signal
 import sys
 import time
 from pathlib import Path
@@ -27,25 +27,35 @@ except (ImportError, ValueError) as exc:
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from ipc import start_server
+from ipc_glib import start_server
 from desktop import create_backend
-from desktop_policy import is_gnome_session
+from desktop_contract import BackendFactory
+from host_contract import SleepMonitorFactory, Subscription
+from linux_glib import install_shutdown_signals, watch_suspend_resume as watch_logind_sleep
+from session_policy import UnsupportedSessionError, require_supported_linux_session
 from history_view import HistoryPage
 from markdown_render import render_markdown
 from markdown_view import apply_spans, make_view, show_markdown
-from obsidian import append_to_file, write_note
+import note_service
 from settings_view import SettingsPage
 from state import Mode, NoteState
-from style import CONFIG_PATH, Config, build_css, load_config, save_config
+from config import CONFIG_PATH, Config, load_config, save_config
+from style import build_css
 
 
 class CornerNote(Gtk.Window):
     """Single overlay window; GTK owns all event and animation scheduling."""
 
-    def __init__(self, config: Config, *, backend_factory: Any = None) -> None:
+    def __init__(
+        self, config: Config, *, backend_factory: BackendFactory | None = None,
+        config_path: str | Path | None = None,
+    ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.config = config
-        self.config_path = Path(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
+        self.config_path = Path(
+            config_path if config_path is not None
+            else os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH)
+        )
         self.state = NoteState()
         self.pointer_inside = False
         self.dropdown_open = False
@@ -55,14 +65,14 @@ class CornerNote(Gtk.Window):
         self.collapse_source: int | None = None
         self.theme_refresh_source: int | None = None
         self.resume_source: int | None = None
-        self.sleep_subscription: int | None = None
-        self.system_bus: Gio.DBusConnection | None = None
+        self.sleep_monitor: Subscription | None = None
         self.animation_start = 0.0
         self.animation_from = 0
         self.animation_to = 0
         self.position_vertical_base = 0
         self.active_monitor: Any | None = None
         self.theme_monitors: list[Gio.FileMonitor] = []
+        self.display_handlers: list[tuple[Any, int]] = []
         self.active_search_dialog: Gtk.FileChooserDialog | None = None
         self._updating_append_controls = False
         self._title_was_filepath = False
@@ -91,11 +101,14 @@ class CornerNote(Gtk.Window):
         self.connect("leave-notify-event", self._on_leave)
         self.connect("key-press-event", self._on_key)
         self.connect("delete-event", self._on_delete)
+        self.connect("destroy", self._on_destroy)
         self.connect("realize", lambda *_: self._refresh_clock())
         display = Gdk.Display.get_default()
         if display is not None:
-            display.connect("monitor-added", self._on_monitors_changed)
-            display.connect("monitor-removed", self._on_monitors_changed)
+            for event in ("monitor-added", "monitor-removed"):
+                self.display_handlers.append(
+                    (display, display.connect(event, self._on_monitors_changed))
+                )
         self.settings_page.set_desktop(self.desktop.selection)
         if self.desktop.selection.capabilities.edge_overlay:
             self.show_all()
@@ -113,37 +126,23 @@ class CornerNote(Gtk.Window):
         """Apply stacking through the current desktop integration."""
         self.desktop.sync_stacking(self.expanded)
 
-    def watch_suspend_resume(self) -> None:
-        """Subscribe to logind sleep notifications and restore the layer surface."""
+    def watch_suspend_resume(
+        self, monitor_factory: SleepMonitorFactory = watch_logind_sleep
+    ) -> None:
+        """Use the host's sleep subscription without depending on its event API."""
+        if self.sleep_monitor is not None:
+            self.sleep_monitor.close()
+            self.sleep_monitor = None
         try:
-            self.system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-            self.sleep_subscription = self.system_bus.signal_subscribe(
-                "org.freedesktop.login1",
-                "org.freedesktop.login1.Manager",
-                "PrepareForSleep",
-                "/org/freedesktop/login1",
-                None,
-                Gio.DBusSignalFlags.NONE,
-                self._on_prepare_for_sleep,
-            )
+            self.sleep_monitor = monitor_factory(self._on_sleep_changed)
         except (GLib.Error, OSError) as exc:
             print(
                 f"[cornernote] suspend notifications unavailable: {exc}",
                 file=sys.stderr,
             )
 
-    def _on_prepare_for_sleep(
-        self,
-        _connection: Gio.DBusConnection,
-        _sender: str,
-        _path: str,
-        _interface: str,
-        _signal: str,
-        parameters: GLib.Variant,
-        _user_data: Any = None,
-    ) -> None:
+    def _on_sleep_changed(self, sleeping: bool) -> None:
         """Prepare the overlay before sleep and schedule restoration after wake."""
-        sleeping = bool(parameters.unpack()[0])
         print(
             f"[cornernote] sleep notification: {'suspending' if sleeping else 'resuming'}",
             file=sys.stderr,
@@ -801,8 +800,8 @@ class CornerNote(Gtk.Window):
         # Raise after sliding out so the note emerges from behind a panel on
         # the same edge instead of drawing its hidden part over the panel.
         self._animate_to(self.position_vertical_base, on_done=self._sync_layer)
-        if focus and self.desktop.selection.name == "x11":
-            self.present()
+        if focus:
+            self.desktop.focus_on_expand()
         if not focus or self.page_stack.get_visible_child_name() == "settings":
             return
         if self.page_stack.get_visible_child_name() == "history":
@@ -1085,33 +1084,16 @@ class CornerNote(Gtk.Window):
         if self.page_stack.get_visible_child_name() != "note":
             return
         self._sync_draft()
-        draft = self.state.draft
-        if not draft.has_content():
-            self._show_status("Nothing to save.")
-            return
         try:
-            if draft.append_mode:
-                destination = append_to_file(
-                    self.config,
-                    draft.title,
-                    draft.content,
-                    draft.date_tag,
-                    draft.folder,
-                )
-            else:
-                destination = write_note(
-                    self.config,
-                    draft.title,
-                    draft.content,
-                    draft.date_tag,
-                    draft.folder,
-                )
+            destination = note_service.submit(self.config, self.state)
         except (OSError, ValueError, KeyError) as exc:
             self._show_status(f"Save failed: {exc}")
             print(f"[cornernote] save failed: {exc}", file=sys.stderr)
             return
+        if destination is None:
+            self._show_status("Nothing to save.")
+            return
         print(f"[cornernote] saved {destination}")
-        self.state.committed()
         self._clear_editor()
         self.force_close()
 
@@ -1127,52 +1109,55 @@ class CornerNote(Gtk.Window):
         self.collapse()
         return True
 
+    def _on_destroy(self, *_args: Any) -> None:
+        """Release frontend timers and host subscriptions with the window."""
+        self._cancel_collapse()
+        self._stop_animation()
+        for attribute in ("theme_refresh_source", "resume_source", "_clock_source"):
+            source = getattr(self, attribute, None)
+            if source is not None:
+                GLib.source_remove(source)
+                setattr(self, attribute, None)
+        if self.sleep_monitor is not None:
+            self.sleep_monitor.close()
+            self.sleep_monitor = None
+        for monitor in self.theme_monitors:
+            monitor.cancel()
+        self.theme_monitors.clear()
+        for display, handler in self.display_handlers:
+            display.disconnect(handler)
+        self.display_handlers.clear()
+
 
 def main() -> int:
     """Start the GTK daemon and run its event loop."""
-    if is_gnome_session(os.environ):
-        print(
-            "GNOME sessions are outside CornerNote's supported desktop scope. "
-            "Use a non-GNOME X11 or Wayland session.", file=sys.stderr
-        )
+    try:
+        require_supported_linux_session(os.environ)
+    except UnsupportedSessionError as exc:
+        print(f"[cornernote] {exc}", file=sys.stderr)
         return 1
     if not Gtk.init_check()[0]:
         print("[cornernote] No graphical display is available", file=sys.stderr)
         return 1
     try:
-        config = load_config(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
-        window = CornerNote(config)
-        print(
-            f"[cornernote] desktop backend: {window.desktop.selection.name}: "
-            f"{window.desktop.selection.reason}", file=sys.stderr
-        )
-        window.watch_suspend_resume()
-        socket_server = start_server(config["socket_path"], window.toggle)
+        with ExitStack() as resources:
+            config_file = Path(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
+            config = load_config(config_file)
+            window = CornerNote(config, config_path=config_file)
+            resources.callback(window.destroy)
+            print(
+                f"[cornernote] desktop backend: {window.desktop.selection.name}: "
+                f"{window.desktop.selection.reason}", file=sys.stderr
+            )
+            window.watch_suspend_resume()
+            socket_server = start_server(config["socket_path"], window.toggle)
+            resources.callback(socket_server.close)
+            shutdown_signals = install_shutdown_signals(Gtk.main_quit)
+            resources.callback(shutdown_signals.close)
+            Gtk.main()
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"[cornernote] startup failed: {exc}", file=sys.stderr)
         return 1
-
-    def shutdown(*_args: Any) -> bool:
-        """Release IPC resources and stop GTK on process termination."""
-        if window.system_bus is not None and window.sleep_subscription is not None:
-            window.system_bus.signal_unsubscribe(window.sleep_subscription)
-            window.sleep_subscription = None
-        if window.resume_source is not None:
-            GLib.source_remove(window.resume_source)
-            window.resume_source = None
-        try:
-            socket_server.close()
-            path = Path(config["socket_path"])
-            if path.is_socket():
-                path.unlink()
-        except OSError:
-            pass
-        Gtk.main_quit()
-        return GLib.SOURCE_REMOVE
-
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, shutdown)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, shutdown)
-    Gtk.main()
     return 0
 
 

@@ -53,9 +53,6 @@ class GtkUpdateTests(unittest.TestCase):
 
     def close_window(self):
         if self.window is not None:
-            self.app.GLib.source_remove(self.window._clock_source)
-            for monitor in self.window.theme_monitors:
-                monitor.cancel()
             self.window.destroy()
             self.settle()
 

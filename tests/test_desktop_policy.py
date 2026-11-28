@@ -9,12 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from desktop_policy import (
     Rectangle,
-    UnsupportedSessionError,
-    is_gnome_session,
     select_backend,
     window_placement,
 )
-from session_policy import require_supported_linux_session
+from desktop_contract import BackendUnavailableError
+from session_policy import (
+    UnsupportedSessionError, is_gnome_session, require_supported_linux_session,
+)
 
 
 class DesktopPolicyTests(unittest.TestCase):
@@ -72,7 +73,7 @@ class DesktopPolicyTests(unittest.TestCase):
     def test_missing_or_non_native_display_reports_actionable_error(self):
         for kind in ("", "broadway", "unknown"):
             with self.subTest(kind=kind):
-                with self.assertRaisesRegex(UnsupportedSessionError, "X11 or Wayland"):
+                with self.assertRaisesRegex(BackendUnavailableError, "X11 or Wayland"):
                     select_backend(kind, False)
 
 

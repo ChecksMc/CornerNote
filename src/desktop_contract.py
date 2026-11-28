@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 
+class BackendUnavailableError(ValueError):
+    """No installed window integration can handle the selected display."""
+
+
 @dataclass(frozen=True)
 class Capabilities:
     edge_overlay: bool

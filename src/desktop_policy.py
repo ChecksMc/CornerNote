@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from desktop_contract import BackendSelection, Capabilities, Rectangle, WindowPlacement
-# Compatibility exports for existing integrations.
-from session_policy import UnsupportedSessionError, is_gnome_session
+from desktop_contract import (
+    BackendSelection, BackendUnavailableError, Capabilities, Rectangle, WindowPlacement,
+)
 
 
 def select_backend(
@@ -46,7 +46,7 @@ def select_backend(
             "controls placement, monitor selection, and stacking. "
             "Use corner-note toggle to show or hide it.",
         )
-    raise UnsupportedSessionError(
+    raise BackendUnavailableError(
         "CornerNote requires an X11 or Wayland display. "
         "Choose an integration for the native display of the target platform."
     )

@@ -8,7 +8,7 @@ import time
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 from gtk_backend import fake_layer_shell
 
@@ -53,9 +53,6 @@ class GtkUiTests(unittest.TestCase):
 
     def close_window(self):
         if self.window is not None:
-            self.app.GLib.source_remove(self.window._clock_source)
-            for monitor in self.window.theme_monitors:
-                monitor.cancel()
             self.window.destroy()
             self.settle()
 
@@ -66,12 +63,14 @@ class GtkUiTests(unittest.TestCase):
                 self.app.Gtk.main_iteration_do(False)
             time.sleep(0.005)
 
-    def make_window(self, *, backend_factory=None, **settings):
+    def make_window(self, *, backend_factory=None, config_path=None, **settings):
         config = dict(self.style.DEFAULTS,
                       default_vault_path=self.temp.name,
                       theme_source="fallback")
         config.update(settings)
-        self.window = self.app.CornerNote(config, backend_factory=backend_factory)
+        self.window = self.app.CornerNote(
+            config, backend_factory=backend_factory, config_path=config_path,
+        )
         self.settle()
         return self.window
 
@@ -156,8 +155,7 @@ class GtkUiTests(unittest.TestCase):
                 window.force_open()
             else:
                 window.force_close()
-            window._on_prepare_for_sleep(None, "", "", "", "",
-                                         SimpleNamespace(unpack=lambda: (True,)))
+            window._on_sleep_changed(True)
             window._restore_after_resume()
             self.assertEqual(window.get_visible(), visible)
             self.assertEqual(window.state.draft.title, "Survive sleep")
@@ -197,6 +195,79 @@ class GtkUiTests(unittest.TestCase):
             above.assert_called_with(False)
             below.assert_called_with(True)
         self.assertEqual(window.state.draft.title, "X11 draft")
+
+    def test_editor_accepts_an_injected_host_with_an_unknown_backend_name(self):
+        from desktop import WindowBackend
+        from desktop_contract import BackendSelection, Capabilities
+
+        class FutureHost(WindowBackend):
+            def __init__(self, window, config):
+                super().__init__(window, config)
+                self.selection = BackendSelection(
+                    "future-native-host", Capabilities(False, False, False, False),
+                    "Window management supplied by another host integration.",
+                )
+
+        window = self.make_window(backend_factory=FutureHost)
+        window.title_entry.set_text("Portable draft")
+        with patch.object(window.desktop, "focus_on_expand") as focus:
+            window.toggle()
+            focus.assert_called_once_with()
+        self.assertTrue(window.get_visible())
+        window.toggle()
+        self.assertFalse(window.get_visible())
+        self.assertEqual(window.state.draft.title, "Portable draft")
+
+    def test_window_owns_sleep_subscription_and_releases_it_on_destroy(self):
+        window = self.make_window()
+        first, second = Mock(), Mock()
+        factory = Mock(side_effect=[first, second])
+        window.watch_suspend_resume(factory)
+        window.watch_suspend_resume(factory)
+        first.close.assert_called_once_with()
+        second.close.assert_not_called()
+        factory.assert_called_with(window._on_sleep_changed)
+        window.destroy()
+        self.window = None
+        second.close.assert_called_once_with()
+        self.assertIsNone(window.sleep_monitor)
+        self.assertIsNone(window._clock_source)
+        self.assertEqual(window.theme_monitors, [])
+        self.assertEqual(window.display_handlers, [])
+
+    def test_injected_config_destination_is_used_when_saving_settings(self):
+        destination = Path(self.temp.name) / "another-host" / "settings.json"
+        window = self.make_window(config_path=destination)
+        window._show_settings()
+        self.assertTrue(window._save_settings())
+        self.assertEqual(window.config_path, destination)
+        self.assertTrue(destination.is_file())
+        self.assertFalse((Path(self.temp.name) / "config.json").exists())
+
+    def test_daemon_releases_resources_on_loop_exit_and_partial_startup(self):
+        # Exercise the composition root without opening a daemon or its socket.
+        for fail_signals in (False, True):
+            with self.subTest(fail_signals=fail_signals):
+                calls = Mock()
+                window, server, signals = calls.window, calls.server, calls.signals
+                with patch.object(self.app, "require_supported_linux_session"), \
+                        patch.object(self.app, "load_config", return_value={"socket_path": "test"}), \
+                        patch.object(self.app, "CornerNote", return_value=window), \
+                        patch.object(self.app, "start_server", return_value=server), \
+                        patch.object(self.app, "install_shutdown_signals", return_value=signals,
+                                     side_effect=OSError("signal setup") if fail_signals else None), \
+                        patch.object(self.app.Gtk, "main") as main_loop:
+                    self.assertEqual(self.app.main(), 1 if fail_signals else 0)
+                window.destroy.assert_called_once_with()
+                server.close.assert_called_once_with()
+                if fail_signals:
+                    signals.close.assert_not_called()
+                    main_loop.assert_not_called()
+                else:
+                    signals.close.assert_called_once_with()
+                    main_loop.assert_called_once_with()
+                    self.assertLess(calls.mock_calls.index(unittest.mock.call.signals.close()),
+                                    calls.mock_calls.index(unittest.mock.call.server.close()))
 
     def test_configured_size_is_independent_of_font_and_page(self):
         for size, width, height in ((8, 380, 340), (28, 380, 340), (28, 240, 180)):
@@ -404,7 +475,7 @@ class GtkUiTests(unittest.TestCase):
         window.title_entry.set_text("Keep this draft")
         window.content_buffer.set_text("**Keep this formatting**")
         window._toggle_preview()
-        with patch.object(self.app, "write_note", side_effect=OSError("Disk unavailable")):
+        with patch.object(self.app.note_service, "write_note", side_effect=OSError("Disk unavailable")):
             window.commit_note()
         self.assertEqual(window.state.draft.content, "**Keep this formatting**")
         self.assertEqual(window.body_stack.get_visible_child_name(), "preview")
