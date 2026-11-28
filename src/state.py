@@ -34,7 +34,7 @@ class Draft:
 
 
 class NoteState:
-    """Represent note-editing transitions shared by GTK handlers."""
+    """Represent note-editing transitions independently of frontend and host."""
 
     def __init__(self) -> None:
         self.draft = Draft()
