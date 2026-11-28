@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=CornerNote
-Comment=Pixel-art quick-note overlay
+Comment=Quick notes for your Markdown vault
 Exec=corner-note toggle
 Icon=accessories-text-editor
 Terminal=false

@@ -1,16 +1,17 @@
 # CornerNote
 
-A slim GTK quick-note overlay for KDE Plasma on Wayland — peek, type, and save to your Obsidian vault without leaving your flow.
+A slim GTK quick-note app for Linux desktops and window managers — type and
+save to your Obsidian vault, with a screen-edge overlay where supported.
 
 ![version](https://img.shields.io/github/v/release/ChecksMc/Cornernote-for-KDE-Plasma?include_prereleases)
 ![license](https://img.shields.io/github/license/ChecksMc/Cornernote-for-KDE-Plasma)
-![platform](https://img.shields.io/badge/platform-KDE%20Plasma%20Wayland-blue)
+![platform](https://img.shields.io/badge/platform-Linux%20non--GNOME-blue)
 
 
 ## Features
 
-- **Slide-in quick-note overlay**: peek from a screen edge, expand on hover or
-  shortcut, and collapse without losing the current draft
+- **Quick notes across desktops**: a slide-in overlay on layer-shell Wayland,
+  an experimental X11 overlay, or a normal Wayland window opened by shortcut
 - **Obsidian Markdown workflows**: save dated notes, append to existing files,
   choose vault folders, or leave the date off
 - **History browser**: search the latest 500 vault notes and read their
@@ -19,36 +20,95 @@ A slim GTK quick-note overlay for KDE Plasma on Wayland — peek, type, and save
   underline; preview lists, quotes, links, code, and other supported syntax
 - **Appearance editor**: follow KDE or Pywal colors, choose built-in palettes,
   edit colors and fonts, or add a local image backdrop
-- **Keyboard and display controls**: shortcuts, KDE global shortcut support,
-  multi-monitor selection, edge position, size, and stacking options
+- **Keyboard and display controls**: desktop-configured global shortcuts,
+  size, and monitor, position, and stacking options where supported
 - **Updates and recovery**: check or install fast-forward updates, opt into
   automatic updates, and restore the overlay after suspend/resume
 
-> **Platform:** KDE Plasma 5.x / 6.x, Wayland session with `wlr-layer-shell`.  
-> Does not support GNOME, X11, or non-layer-shell compositors.
+> **Port in progress:** the existing Plasma Wayland integration is preserved.
+> Other non-GNOME desktops and window managers are now targets through
+> capability-based backends; the new paths need desktop testing. GNOME is
+> outside the supported scope. The interface still uses GTK 3; the Qt port is
+> planned. See the [compatibility matrix](#desktop-compatibility).
 
 
 [![CornerNote demo](docs/showcase.gif)](docs/showcase.gif)
 
 ## Requirements
 
-- KDE Plasma running a Wayland session with layer-shell support
-- Python 3.10 or newer, PyGObject, GTK 3, Cairo, and gtk-layer-shell
+- A non-GNOME Linux desktop or window manager running X11 or Wayland
+- Python 3.10 or newer, PyGObject, GTK 3, and Cairo
+- Optional gtk-layer-shell for overlays on Wayland compositors that expose
+  the layer-shell protocol
 - An Obsidian vault writable by your user
 
 `install.sh` detects APT, DNF, Pacman, or Zypper and installs missing system
 dependencies with that package manager (using `sudo` when needed). On systems
 with other package managers, install the equivalent packages manually first.
-To install them manually on Fedora:
+To install the core dependencies manually on Fedora:
 
 ```sh
-sudo dnf install python3 python3-gobject python3-cairo gtk-layer-shell
+sudo dnf install python3 python3-gobject python3-cairo gtk3
 ```
 
-The overlay cannot run as a layer-shell surface on X11. Check with
-`printf '%s\n' "$XDG_SESSION_TYPE"` and use a Wayland Plasma session.
+For the Wayland overlay, also install `gtk-layer-shell`. The installer tries
+to install it on Wayland, but an unavailable optional package does not block
+the normal-window fallback. X11 does not need gtk-layer-shell.
 
-### Panels and stacking
+## Desktop compatibility
+
+CornerNote selects a backend from the display GTK actually opens and, on
+Wayland, probes layer-shell support. Desktop names are not an allowlist;
+unknown non-GNOME window managers can use the available backend. GNOME and
+GNOME session variants are excluded. Budgie remains a target, including
+older sessions that advertise a GNOME compatibility token.
+
+| Desktop / window manager | Display and backend | Behavior | Verification status |
+| --- | --- | --- | --- |
+| KDE Plasma 5.x / 6.x with KWin | Wayland, layer-shell | Existing edge overlay, monitor selection, stacking, and hover controls | Previously supported integration; preserved by regression tests |
+| Other non-GNOME layer-shell compositors | Wayland, layer-shell | Same overlay requests; compositor policies can differ | Implemented; desktop testing required |
+| Non-GNOME X11 desktops and WMs, including Xfce, MATE, Cinnamon, LXQt, Budgie, i3, and Openbox | X11 | Experimental edge overlay using window-manager placement and stacking hints | Implemented; desktop testing required |
+| Other non-GNOME Wayland desktops and WMs, or sessions without the gtk-layer-shell binding | Wayland, normal window | Shortcut-driven show/hide; compositor manages the window | Implemented; desktop testing required |
+| GNOME | X11 or Wayland | Outside supported scope | Intentionally excluded |
+
+The new paths have automated policy, geometry, and fake-window API coverage,
+plus isolated GTK widget tests on Broadway or Xvfb. These checks do not verify
+real compositor protocols, panel stacking, focus policy, or every desktop in
+the table. The table records implementation targets, not a claim that all
+Linux desktops have been tested.
+
+### X11 overlay
+
+The X11 backend requests an undecorated utility window, fixed screen position,
+all-workspace visibility, and above/below stacking hints. The window manager
+can override these requests. With a tiling WM, add a floating rule for the
+CornerNote window if its utility-window handling does not float it already.
+Use the title `CornerNote` to identify it when configuring a rule.
+
+Monitor positions with negative coordinates are supported. Collapsing moves
+the window partly beyond the selected monitor, so the hidden area can appear
+on an adjacent output. Use an outer edge of the entire desktop for a clean
+collapsed tab. Layer-shell surfaces remain tied to their selected output.
+
+On X11 the **Stacking** choices request below-window hints for `bottom`,
+above-window hints only while expanded for `auto`, and above-window hints
+throughout for `overlay`. Their relationship to panels, fullscreen windows,
+and workspace rules depends on the WM.
+
+### Normal Wayland window
+
+If layer-shell or its binding is unavailable, CornerNote starts hidden. Run
+`corner-note toggle` or use your configured global shortcut to open it, then
+toggle again or close the window to hide it. Hiding preserves the current
+draft and keeps the daemon running.
+
+This fallback has no hover tab or slide animation. The compositor controls
+position, monitor selection, and stacking, so the corresponding settings are
+disabled; existing values are preserved for a later overlay session. Note
+editing, History, appearance, settings, and saving remain available. Moving
+the pointer away does not hide a normal window.
+
+### Plasma panels and stacking
 
 On KWin, the layer-shell **top** layer can share its stacking layer with
 Plasma panels. The **bottom** layer stays below panels and regular windows;
@@ -89,22 +149,28 @@ A shallow clone (`--depth 1`) skips old revisions of the README demo GIF and
 still works with the built-in updater.
 
 The installer installs missing dependencies when it recognizes your package
-manager, then installs a user-level launcher and starts CornerNote through a
-systemd user service when available, or KDE's login autostart otherwise. It
-copies `config.example.json` to
-`~/.config/cornernote/config.json` if no config exists, and enables the service
-for the graphical session when systemd is available. Start the service with
-`systemctl --user start cornernote` or run `~/.local/bin/cornernote-daemon` when
-using login autostart. The daemon uses the current checkout, so keep this
-repository in place after installing.
+manager, creates a user-level launcher, and preserves existing settings. It
+copies `config.example.json` to `~/.config/cornernote/config.json` only if no
+config exists.
+
+It enables a systemd user service when `graphical-session.target` is active
+and the user manager has the current display environment, including an
+explicit `XAUTHORITY` on X11. Otherwise it creates an XDG login-autostart entry.
+Follow the printed start command:
+`systemctl --user start cornernote` for the service, or
+`~/.local/bin/cornernote-daemon` for autostart. With a standalone WM that does
+not process XDG autostart, add the latter command to its startup configuration.
+Installation never restarts a running daemon or discards its draft. The daemon
+uses the current checkout, so keep this repository in place after installing.
 
 Remove the service and launchers with `./uninstall.sh`. This preserves your
 settings by default; use `./uninstall.sh --purge-config` to delete them too.
 
-Use `corner-note toggle` to open or close CornerNote. To bind a KDE global
-shortcut, open **System Settings → Shortcuts → Add New → Command or URL** and
-set the command to `corner-note toggle` with a shortcut such as Meta+N or F12.
-This manual route works across Plasma versions.
+Use `corner-note toggle` to open or close CornerNote. Bind that command in
+your desktop's global-shortcut settings or your WM's keybinding configuration,
+with a shortcut such as Meta+N or F12. On KDE, open **System Settings →
+Shortcuts → Add New → Command or URL**. CornerNote does not register or replace
+global keybindings automatically.
 
 ## Updates
 
@@ -142,13 +208,14 @@ the new version, save your note, then restart the daemon:
 systemctl --user restart cornernote
 ```
 
-For KDE login autostart installations, save your note, then log out and back
+For login-autostart installations, save your note, then log out and back
 in. Updates never restart the daemon automatically; restarting clears any
 unsaved in-memory draft.
 
 ## Use
 
-- Hover the exposed paper tab to open it. Moving the pointer away collapses it.
+- With an overlay backend, hover the exposed paper tab to open it. Moving the
+  pointer away collapses it. In the normal-window fallback, use your shortcut.
 - Press Meta+N (or your configured shortcut) to open and focus the note. The
   shortcut toggles the forced-open state.
 - Enter in the title field moves focus to the note body.
@@ -165,7 +232,8 @@ unsaved in-memory draft.
 - Ctrl+Shift+A toggles append mode. Ctrl+Shift+F opens a Markdown-only picker
   to search for and append to an existing note in the vault.
 - Ctrl+S toggles settings. The gear button also closes settings and returns to
-  the editor. Settings collapse when the pointer leaves the overlay.
+  the editor. Settings collapse when the pointer leaves an overlay; normal
+  windows stay open.
 - **History** (Ctrl+H) browses the vault's latest 500 Markdown files, newest
   first. Search by filename or relative path, then select a file to read its
   formatted contents, including all appended entries. **Refresh** rescans the
@@ -187,9 +255,9 @@ unsaved in-memory draft.
   changes are saved with **Apply style**; **Save settings** saves the other
   settings and returns to the editor.
 
-Collapsing the overlay never clears a draft. A draft is cleared only after a
-successful write or a confirmed discard. Write failures remain visible in the
-overlay and preserve the text for retry.
+Collapsing an overlay or hiding the window never clears a draft. A draft is
+cleared only after a successful write or a confirmed discard. Write failures
+remain visible in the app and preserve the text for retry.
 
 ## Configuration
 
@@ -209,6 +277,8 @@ visible when the note is collapsed. `monitor` selects `primary` or a
 connected screen by its zero-based GDK display index; the settings page labels
 each screen with its manufacturer, model, resolution, and desktop position,
 truncating long labels with an ellipsis to keep the overlay width fixed.
+Position, monitor, stacking, and animation controls require an overlay backend;
+unavailable controls preserve their saved values in normal-window sessions.
 The settings page also includes a folder chooser; under Plasma, GTK uses the
 available KDE file chooser portal.
 
@@ -226,9 +296,12 @@ surface color. The **Submit** and **Save** buttons always use the accent
 color. Configs saved before button colors existed keep their custom palette and
 gain matching button colors automatically. The selected style is
 saved to `config.json` and applied to the overlay. By default, colors follow
-Plasma's `kdeglobals` palette, which CornerNote watches for changes. Text
-contrast is corrected when a selected palette would make note text hard to
-read. Settings also include independent note width and height controls. The
+Plasma's `kdeglobals` palette, which CornerNote watches for changes. When that
+palette is unavailable, CornerNote tries Pywal, then the configured built-in
+fallback palette. Choose a built-in or custom palette to set colors
+independently of Plasma. Text contrast is corrected when a selected palette
+would make note text hard to read. Settings also include independent note
+width and height controls. The
 configured dimensions stay fixed when fonts change; smaller notes scroll to
 keep oversized controls accessible. Applying a style or saving dimensions
 resizes the current overlay immediately, without restarting the daemon.
@@ -236,7 +309,10 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 
 ## Files
 
-- `src/main.py` — GTK layer-shell overlay and daemon entry point
+- `src/main.py` — GTK interface and daemon entry point
+- `src/desktop.py` — layer-shell, X11, and normal-window GTK integrations
+- `src/desktop_policy.py` — toolkit-independent session policy, capabilities,
+  and placement geometry
 - `src/state.py` — draft buffer and note interaction state machine
 - `src/style.py` — config, Pywal/KDE palette loading, and GTK CSS
 - `src/settings_view.py` — settings controls, monitor choices, and vault folder picker
@@ -262,22 +338,28 @@ second terminal use `./corner-note toggle`. Inspect service logs with
 `journalctl --user -u cornernote -f`. The socket defaults to
 `$XDG_RUNTIME_DIR/cornernote.sock`, which is private to the login session.
 
-With **Above panels while open** (`auto`) stacking, the note moves to the
-overlay layer after it finishes sliding open and back to the bottom layer as
-soon as it starts to collapse. The default **Below panels and windows** mode
-stays below both throughout. See [Panels and stacking](#panels-and-stacking).
-Fullscreen handling depends on KWin's layer-shell policy; the app does not poll
-KWin state.
+With the layer-shell backend and **Above panels while open** (`auto`) stacking,
+the note moves to the overlay layer after it finishes sliding open and back
+to the bottom layer as soon as it starts to collapse. The default **Below
+panels and windows** mode stays below both throughout. See
+[Plasma panels and stacking](#plasma-panels-and-stacking). Fullscreen handling
+depends on the compositor's layer-shell policy; the app does not poll KWin
+state.
 
-CornerNote listens for systemd-logind sleep and wake notifications. On resume it
-recreates the Wayland layer surface and reapplies the selected screen and
-position, keeping the in-memory draft intact. If the system bus is unavailable,
-the overlay continues to run normally but cannot perform this resume recovery.
+CornerNote listens for systemd-logind sleep and wake notifications. On resume,
+the layer-shell backend recreates its surface and the X11 backend reapplies
+placement, keeping the in-memory draft intact. The normal-window backend
+leaves window management to the compositor. If the system bus is unavailable,
+the app continues to run but cannot perform this resume recovery.
 
 ## Roadmap / Known Limitations
 
-GTK 3 is in maintenance mode. The roadmap is to move CornerNote to Qt and grow
-desktop support through tested platform integrations:
+GTK 3 is in maintenance mode. The [full roadmap](roadmap.md) moves CornerNote
+to Qt and grows desktop support through tested platform integrations. The
+first v2.0.0 increment separates window management from the GTK interface,
+adds the experimental X11 backend and managed Wayland fallback, and broadens
+installation beyond KDE. The Qt interface port and real-desktop verification
+remain to be done. GNOME remains outside the target scope.
 
 - **v2.0.0 — Qt and cross-desktop foundations:** port the current KDE interface
   to Qt, separate desktop/compositor-specific behavior from the core app, and
@@ -294,6 +376,8 @@ desktop support through tested platform integrations:
   notes, building on the file-editing workflow introduced in v3.0.0.
 - **v4.0.0 — Optional Focus mode:** add a focus timer in the top bar, a
   lightweight to-do list, and a compact calendar view for dated tasks.
+- **v4.1.0 — Focus integrations and polish:** add optional IPC controls and
+  platform-supported keep-awake behavior, then refine the Focus workflow.
 
 ## Known Issues
 

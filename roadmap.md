@@ -6,10 +6,12 @@ Keep the release milestones and their order aligned between both documents.
 
 ## v2.0.0 — Qt and cross-desktop foundations
 
-CornerNote currently uses GTK 3 and `gtk-layer-shell` for its KDE Plasma
-Wayland overlay. The Qt port and wider desktop support are related work, but a
-toolkit change alone cannot provide the same overlay behavior on every
-compositor.
+CornerNote currently uses GTK 3 with separate window-management backends for
+layer-shell Wayland, experimental X11 overlays, and normal Wayland windows.
+The Qt port and wider desktop support are related work, but a toolkit change
+alone cannot provide the same overlay behavior on every compositor. Target
+non-GNOME Linux desktops and standalone window managers; GNOME is outside the
+supported scope.
 
 - Port the current KDE interface to Qt while preserving the quick-note
   workflow, keyboard controls, settings, themes, and Obsidian file behavior.
@@ -25,6 +27,33 @@ compositor.
   overlay. Describe which behaviors the fallback supports.
 - Preserve existing configuration values and migrate settings safely when
   defaults or platform-specific options change.
+
+### First portability increment — implemented, verification in progress
+
+- Extracted GTK window management into layer-shell, X11, and normal-window
+  backends, with toolkit-independent session policy, capability selection,
+  and placement geometry available for the future Qt interface.
+- Preserved the existing Plasma overlay and configuration values. Backend
+  selection probes the actual GDK display and layer-shell availability rather
+  than requiring a KDE desktop name.
+- Added an experimental X11 edge overlay using window-manager hints for
+  placement and stacking. Floating rules and an outer desktop edge may be
+  needed, depending on the WM and monitor layout.
+- Added a normal Wayland window when layer-shell is unavailable. It starts
+  hidden and uses the existing toggle command to show or hide the draft;
+  hover, edge placement, monitor selection, and stacking are unavailable.
+  Disabled settings retain their existing values.
+- Broadened installation to non-GNOME X11 and Wayland sessions, made
+  gtk-layer-shell optional, and added startup selection for graphical-session
+  services, XDG autostart, and standalone WM startup instructions.
+- Published the [implementation and verification matrix](README.md#desktop-compatibility).
+  Automated coverage uses pure policy tests, fake window APIs, and isolated
+  GTK displays. Other real desktops and WMs still require verification; this
+  increment does not claim universal desktop compatibility.
+
+The Qt interface port remains open. Next, verify the new backends on actual
+desktop sessions, then continue separating reusable core behavior and porting
+the interface while preserving the existing note workflow.
 
 ## v2.1.0 — Draft tabs and recovery
 

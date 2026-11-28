@@ -1,3 +1,41 @@
+# Unreleased
+
+## Added
+
+- The first v2.0.0 portability increment separates GTK window management from
+  session policy and placement. The existing Plasma Wayland overlay remains
+  available, and other non-GNOME desktops select a backend from actual display
+  and layer-shell capabilities.
+- An experimental X11 edge overlay with monitor placement and window-manager
+  stacking hints. Tiling WMs may need a floating rule; use an outer desktop
+  edge to avoid exposing the hidden portion on an adjacent monitor.
+- A normal-window Wayland fallback when layer-shell or its binding is absent.
+  It starts hidden and opens/closes with `corner-note toggle`; hiding retains
+  the draft. Unsupported overlay settings are disabled with saved values
+  preserved.
+- A README compatibility matrix that distinguishes the existing Plasma
+  integration from new, unverified desktop targets. Automated policy,
+  fake-window, isolated GTK, and installer tests cover the new paths.
+
+## Changed
+
+- Installation accepts non-GNOME X11 and Wayland sessions, makes
+  gtk-layer-shell optional, and uses a graphical-session service only when
+  the user manager has the current display environment. XDG autostart and
+  manual WM startup instructions cover other sessions.
+- Global shortcut instructions use the existing toggle command through the
+  desktop or WM's own configuration. No global keybindings are installed.
+
+## Limitations
+
+- GNOME sessions remain outside the supported scope. Budgie is a target,
+  including older sessions with a GNOME compatibility token.
+- The interface still uses GTK 3. The Qt port and verification on additional
+  real desktops and WMs remain open v2.0.0 work.
+- Normal Wayland windows have no hover tab or slide animation; the compositor
+  controls placement, output selection, and stacking. X11 hints can be
+  overridden by the WM.
+
 # v1.1.0 - 19-11-2026
 
 ## Fixed
