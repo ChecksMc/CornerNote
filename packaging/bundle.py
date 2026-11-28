@@ -13,6 +13,7 @@ OUTPUT = ROOT / "CornerNote.zip"
 # deliberately left out; the README links to it on the project page.
 INCLUDE = (
     "README.md",
+    "CONTRIBUTING.md",
     "roadmap.md",
     "LICENSE",
     "config.example.json",

@@ -77,6 +77,10 @@ real compositor protocols, panel stacking, focus policy, or every desktop in
 the table. The table records implementation targets, not a claim that all
 Linux desktops have been tested.
 
+Sway is awaiting a manual session test. The
+[contributor checklist](CONTRIBUTING.md#manual-sway-check) covers the remaining
+overlay, focus, monitor, and suspend checks.
+
 ### X11 overlay
 
 The X11 backend requests an undecorated utility window, fixed screen position,
@@ -301,23 +305,32 @@ palette is unavailable, CornerNote tries Pywal, then the configured built-in
 fallback palette. Choose a built-in or custom palette to set colors
 independently of Plasma. Text contrast is corrected when a selected palette
 would make note text hard to read. Settings also include independent note
-width and height controls. The
-configured dimensions stay fixed when fonts change; smaller notes scroll to
+width and height controls. The configured dimensions stay fixed when fonts
+change; smaller notes scroll to
 keep oversized controls accessible. Applying a style or saving dimensions
 resizes the current overlay immediately, without restarting the daemon.
 The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms.
 
 ## Files
 
-- `src/main.py` — GTK interface and daemon entry point
+- `src/main.py` — GTK frontend and Linux application assembly
 - `src/desktop.py` — layer-shell, X11, and normal-window GTK integrations
-- `src/desktop_policy.py` — toolkit-independent session policy, capabilities,
-  and placement geometry
+- `src/desktop_contract.py` — window backend interface and capability data
+- `src/desktop_policy.py` — display capability selection and placement geometry
+- `src/session_policy.py` — current Linux desktop support restriction
+- `src/host_contract.py`, `src/linux_glib.py` — lifecycle interfaces and Linux
+  logind/signal adapters with explicit cleanup
 - `src/state.py` — draft buffer and note interaction state machine
-- `src/style.py` — config, Pywal/KDE palette loading, and GTK CSS
+- `src/note_service.py` — shared draft submission and successful-write reset
+- `src/config.py` — defaults, validation, migrations, and atomic configuration
+- `src/paths.py` — injectable path interface and existing Linux path rules
+- `src/palette.py` — built-in/custom palettes and optional Plasma/Pywal readers
+- `src/style.py` — GTK CSS and compatibility exports for older imports
 - `src/settings_view.py` — settings controls, monitor choices, and vault folder picker
 - `src/style_editor.py` — standalone appearance editor and live preview
-- `src/ipc.py` — GLib-integrated Unix socket server and CLI client
+- `src/ipc_protocol.py` — shared command dispatch and transport interface
+- `src/ipc.py` — Unix socket transport and CLI client
+- `src/ipc_glib.py` — GLib watch adapter with owned transport cleanup
 - `src/obsidian.py` — safe Markdown path selection and append writer
 - `src/markdown_render.py` — Markdown text and formatting ranges
 - `src/markdown_view.py` — GTK formatting for the editor and rendered views
@@ -330,6 +343,13 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 - `uninstall.sh` — removes startup entries and launchers, optionally config
 - `packaging/bundle.py` — builds a distributable `CornerNote.zip` (sources
   only; no docs media)
+
+Configuration, note submission, window management, paths, local commands, and
+session lifecycle now have separate modules or interfaces. A future frontend
+or host can reuse the note core and supply its own adapters. This prepares
+for later GNOME or Windows work; neither is enabled or supported by the
+shipped Linux entry point. See the
+[architecture guide](CONTRIBUTING.md#architecture-and-new-hosts).
 
 ## Development and troubleshooting
 
@@ -358,8 +378,10 @@ GTK 3 is in maintenance mode. The [full roadmap](roadmap.md) moves CornerNote
 to Qt and grows desktop support through tested platform integrations. The
 first v2.0.0 increment separates window management from the GTK interface,
 adds the experimental X11 backend and managed Wayland fallback, and broadens
-installation beyond KDE. The Qt interface port and real-desktop verification
-remain to be done. GNOME remains outside the target scope.
+installation beyond KDE. A second increment separates configuration, note
+submission, transport, path policy, and Linux lifecycle adapters from their
+consumers. The Qt interface port and real-desktop verification remain to be
+done. Current support remains limited to non-GNOME Linux sessions.
 
 - **v2.0.0 — Qt and cross-desktop foundations:** port the current KDE interface
   to Qt, separate desktop/compositor-specific behavior from the core app, and

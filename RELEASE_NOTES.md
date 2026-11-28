@@ -16,6 +16,11 @@
 - A README compatibility matrix that distinguishes the existing Plasma
   integration from new, unverified desktop targets. Automated policy,
   fake-window, isolated GTK, and installer tests cover the new paths.
+- Shared configuration and palette modules, an injectable path interface with
+  existing Linux behavior, and a toolkit-independent draft submission service.
+- Window/lifecycle contracts and separate command protocol, Unix transport,
+  GLib watch, and Linux logind/signal adapters. These boundaries prepare for
+  future frontends and host integrations without adding platform support.
 
 ## Changed
 
@@ -32,6 +37,8 @@
   including older sessions with a GNOME compatibility token.
 - The interface still uses GTK 3. The Qt port and verification on additional
   real desktops and WMs remain open v2.0.0 work.
+- Sway awaits a manual session test. GNOME and Windows adapters have not been
+  implemented or enabled by the modularization work.
 - Normal Wayland windows have no hover tab or slide animation; the compositor
   controls placement, output selection, and stacking. X11 hints can be
   overridden by the WM.

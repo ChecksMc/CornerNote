@@ -51,9 +51,30 @@ supported scope.
   GTK displays. Other real desktops and WMs still require verification; this
   increment does not claim universal desktop compatibility.
 
-The Qt interface port remains open. Next, verify the new backends on actual
-desktop sessions, then continue separating reusable core behavior and porting
-the interface while preserving the existing note workflow.
+### Second modularization increment — implemented
+
+- Separated configuration persistence, palette data/readers, and GTK CSS.
+  Injected path policy now exposes the existing Linux defaults through
+  `PathProvider` and `LinuxPaths`; a synthetic provider tests the boundary
+  without claiming another operating system is supported.
+- Extracted shared draft submission so frontends reuse the existing writers
+  and clear drafts only after a successful write.
+- Defined window and lifecycle interfaces, including backend-owned focus and
+  subscriptions with explicit cleanup. Display capability selection is
+  separate from the current Linux GNOME restriction.
+- Separated command dispatch and the server interface from Unix socket
+  transport and GLib watches. Moved logind and Unix signal handling into a
+  Linux lifecycle adapter. The GTK entry point assembles these integrations.
+- Added a [contributor architecture guide](CONTRIBUTING.md#architecture-and-new-hosts)
+  for supplying future frontend, window, path, transport, and lifecycle
+  adapters. These boundaries permit later GNOME or Windows work without
+  enabling either platform in the current release.
+
+The Qt interface port remains open. Verify the new backends on actual desktop
+sessions while continuing the interface port. Sway is awaiting a manual
+session test; automated backend/widget checks do not mark it verified. Current
+runtime support remains non-GNOME Linux; future GNOME or Windows integrations
+need their own adapters, support policy, packaging, and verification.
 
 ## v2.1.0 — Draft tabs and recovery
 
