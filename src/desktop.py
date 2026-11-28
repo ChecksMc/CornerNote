@@ -15,6 +15,8 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk
 
 from desktop_policy import Rectangle, select_backend, window_placement
+from desktop_contract import DesktopBackend
+from session_policy import require_supported_linux_session
 
 
 def load_layer_shell() -> Any | None:
@@ -40,7 +42,8 @@ def display_kind(display: Any) -> str:
     raise RuntimeError(f"Unsupported GDK display: {display.__gtype__.name}")
 
 
-def create_backend(window: Any, config: dict[str, Any]) -> WindowBackend:
+def create_backend(window: Any, config: dict[str, Any]) -> DesktopBackend:
+    require_supported_linux_session(os.environ)
     display = Gdk.Display.get_default()
     if display is None:
         raise RuntimeError("No graphical display is available")
@@ -49,7 +52,7 @@ def create_backend(window: Any, config: dict[str, Any]) -> WindowBackend:
     supported = bool(
         layer_shell is not None and getattr(layer_shell, "is_supported", lambda: False)()
     )
-    selection = select_backend(kind, supported, os.environ)
+    selection = select_backend(kind, supported)
     if selection.name == "layer-shell":
         return LayerShellBackend(window, config, layer_shell)
     if selection.name == "x11":
@@ -81,6 +84,9 @@ class WindowBackend:
 
     def set_keyboard_interactivity(self, enabled: bool) -> None:
         pass
+
+    def focus_on_expand(self) -> None:
+        self.window.present()
 
     def get_position(self) -> int:
         return self.position
@@ -184,6 +190,11 @@ class LayerShellBackend(WindowBackend):
 
     def set_keyboard_interactivity(self, enabled: bool) -> None:
         self.layer_shell.set_keyboard_interactivity(self.window, enabled)
+
+    def focus_on_expand(self) -> None:
+        # The layer-shell keyboard mode supplies focus; presenting on hover
+        # would interfere with the compositor's layer stacking policy.
+        pass
 
     def apply_position(self, monitor: Any, initial: bool, expanded: bool) -> None:
         layer = self.layer_shell

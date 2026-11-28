@@ -14,6 +14,7 @@ from desktop_policy import (
     select_backend,
     window_placement,
 )
+from session_policy import require_supported_linux_session
 
 
 class DesktopPolicyTests(unittest.TestCase):
@@ -24,28 +25,33 @@ class DesktopPolicyTests(unittest.TestCase):
                     env = {key: desktop}
                     self.assertTrue(is_gnome_session(env))
                     with self.assertRaisesRegex(UnsupportedSessionError, "non-GNOME"):
-                        select_backend("x11", False, env)
+                        require_supported_linux_session(env)
+                    # Capabilities remain reusable by a future GNOME host.
+                    self.assertEqual(select_backend("x11", False).name, "x11")
 
     def test_other_desktops_and_unknown_window_managers_are_accepted(self):
         for desktop in ("KDE", "sway", "Hyprland", "X-Cinnamon", "MATE", "XFCE", "LXQt", "Budgie", ""):
             with self.subTest(desktop=desktop):
                 env = {"XDG_CURRENT_DESKTOP": desktop}
                 self.assertFalse(is_gnome_session(env))
-                self.assertEqual(select_backend("x11", False, env).name, "x11")
+                require_supported_linux_session(env)
+                self.assertEqual(select_backend("x11", False).name, "x11")
 
     def test_budgie_gnome_component_token_is_not_a_gnome_session(self):
         for current in ("Budgie:GNOME", "X-Budgie:GNOME", "budgie;gnome"):
             with self.subTest(current=current):
                 env = {"XDG_CURRENT_DESKTOP": current, "DESKTOP_SESSION": "budgie-desktop"}
                 self.assertFalse(is_gnome_session(env))
-                self.assertEqual(select_backend("x11", False, env).name, "x11")
+                require_supported_linux_session(env)
+                self.assertEqual(select_backend("x11", False).name, "x11")
 
     def test_wayland_uses_probed_protocol_not_a_desktop_allowlist(self):
         for desktop in ("KDE", "sway", "Hyprland", "", "future-compositor"):
             with self.subTest(desktop=desktop):
                 env = {"XDG_CURRENT_DESKTOP": desktop}
-                overlay = select_backend("wayland", True, env)
-                fallback = select_backend("wayland", False, env)
+                require_supported_linux_session(env)
+                overlay = select_backend("wayland", True)
+                fallback = select_backend("wayland", False)
                 self.assertEqual(overlay.name, "layer-shell")
                 self.assertTrue(overlay.capabilities.edge_overlay)
                 self.assertEqual(fallback.name, "window")
@@ -55,11 +61,11 @@ class DesktopPolicyTests(unittest.TestCase):
                 self.assertFalse(fallback.capabilities.stacking)
 
     def test_actual_x11_display_takes_precedence_over_wayland_session(self):
-        selected = select_backend("x11", True, {"XDG_SESSION_TYPE": "wayland"})
+        selected = select_backend("x11", True)
         self.assertEqual(selected.name, "x11")
 
     def test_capabilities_are_immutable(self):
-        selected = select_backend("wayland", True, {})
+        selected = select_backend("wayland", True)
         with self.assertRaises(FrozenInstanceError):
             selected.capabilities.stacking = False
 
@@ -67,7 +73,7 @@ class DesktopPolicyTests(unittest.TestCase):
         for kind in ("", "broadway", "unknown"):
             with self.subTest(kind=kind):
                 with self.assertRaisesRegex(UnsupportedSessionError, "X11 or Wayland"):
-                    select_backend(kind, False, {})
+                    select_backend(kind, False)
 
 
 class WindowPlacementTests(unittest.TestCase):

@@ -1,102 +1,30 @@
-"""Toolkit-independent desktop capabilities and screen placement.
+"""Toolkit-independent X11/Wayland capability selection and geometry.
 
-Choose from the display the UI actually opened, rather than guessing from
-``XDG_SESSION_TYPE``: a Wayland session can also host an X11 application.
-Desktop names only enforce the intentionally unsupported GNOME scope. Other
-desktops and standalone window managers are selected by display capabilities.
+Select from actual display capabilities. The host integration applies current
+session support policy separately, so GNOME or another platform can reuse the
+contracts and note logic without inheriting the Linux product restriction.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-import re
 from typing import Any
 
-
-class UnsupportedSessionError(ValueError):
-    """The current desktop or display is outside the supported runtime scope."""
-
-
-@dataclass(frozen=True)
-class Capabilities:
-    """Window-management requests a backend can implement.
-
-    X11 requests remain subject to the window manager's rules. A managed
-    Wayland window leaves placement and stacking entirely to the compositor.
-    """
-
-    edge_overlay: bool
-    absolute_position: bool
-    monitor_selection: bool
-    stacking: bool
-
-
-@dataclass(frozen=True)
-class BackendSelection:
-    name: str
-    capabilities: Capabilities
-    reason: str
-
-
-@dataclass(frozen=True)
-class Rectangle:
-    """Monitor geometry in the toolkit's logical desktop coordinates."""
-
-    x: int
-    y: int
-    width: int
-    height: int
-
-
-@dataclass(frozen=True)
-class WindowPlacement:
-    x: int
-    y: int
-    collapsed_y: int
-
-
-def is_gnome_session(environ: Mapping[str, str]) -> bool:
-    """Recognize GNOME session identifiers without rejecting GTK desktops.
-
-    ``XDG_CURRENT_DESKTOP`` is a colon-separated desktop list; GNOME variants
-    also identify themselves as ``gnome-classic`` or ``gnome-flashback``.
-    Cinnamon, MATE, Budgie, and other desktops are intentionally not inferred
-    to be GNOME from their toolkit or ancestry.
-    """
-    current = {
-        token.lower()
-        for token in re.split(r"[:;\s]+", environ.get("XDG_CURRENT_DESKTOP", ""))
-    }
-    # Older Budgie sessions include GNOME as a component-compatibility token:
-    # https://github.com/BuddiesOfBudgie/budgie-desktop/issues/747
-    if "budgie" in current or "x-budgie" in current:
-        return False
-    for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
-        for token in re.split(r"[:;\s]+", environ.get(key, "")):
-            name = token.lower()
-            if name == "gnome" or name.startswith("gnome-"):
-                return True
-    return False
+from desktop_contract import BackendSelection, Capabilities, Rectangle, WindowPlacement
+# Compatibility exports for existing integrations.
+from session_policy import UnsupportedSessionError, is_gnome_session
 
 
 def select_backend(
     display_kind: str,
     layer_shell_available: bool,
-    environ: Mapping[str, str] | None = None,
 ) -> BackendSelection:
     """Choose an integration after probing the actual display and protocol.
 
     ``layer_shell_available`` must describe compositor protocol support as
     well as availability of the UI binding. An import alone is insufficient.
-    The caller supplies session identifiers explicitly; an omitted mapping is
-    empty so policy selection never reads process environment implicitly.
+    Session support restrictions are applied separately by the host.
     """
-    if is_gnome_session({} if environ is None else environ):
-        raise UnsupportedSessionError(
-            "GNOME sessions are outside CornerNote's supported desktop scope. "
-            "Run CornerNote in a non-GNOME Wayland or X11 session."
-        )
     if display_kind == "x11":
         return BackendSelection(
             "x11",
@@ -120,7 +48,7 @@ def select_backend(
         )
     raise UnsupportedSessionError(
         "CornerNote requires an X11 or Wayland display. "
-        "Run it from a non-GNOME graphical session."
+        "Choose an integration for the native display of the target platform."
     )
 
 
