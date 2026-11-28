@@ -8,6 +8,7 @@ on:
       - 'tests/**'
       - 'packaging/**'
       - '*.sh'
+      - '*.ps1'
       - 'corner-note'
       - 'config.example.json'
       - 'cornernote.desktop'
@@ -57,3 +58,44 @@ jobs:
           PATH: /usr/bin:/bin
           CORNERNOTE_GTK_TESTS: '1'
         run: xvfb-run -a python3 -m pytest tests/test_gtk_ui.py tests/test_update_gtk.py
+
+  windows-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-python-cairo
+            mingw-w64-ucrt-x86_64-python-pytest
+            mingw-w64-ucrt-x86_64-gtk3
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: |
+          foreach ($file in @('install-windows.ps1', 'uninstall-windows.ps1')) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $file), [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          }
+      - name: Run Windows host and core tests
+        shell: msys2 {0}
+        run: >-
+          python -m pytest -q tests/test_config.py tests/test_core_boundaries.py
+          tests/test_launcher.py tests/test_runtime.py tests/test_windows_install.py
+          tests/test_windows_ipc.py tests/test_windows_glib.py
+          tests/test_windows_notes.py
+          tests/test_windows_history.py
+          tests/test_markdown_render.py tests/test_update_cli.py
+      - name: Run experimental native GTK tests
+        continue-on-error: true
+        shell: msys2 {0}
+        env:
+          GDK_BACKEND: win32
+          CORNERNOTE_GTK_TESTS: '1'
+        run: python -m pytest -q tests/test_gtk_ui.py tests/test_update_gtk.py
