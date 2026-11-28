@@ -1,13 +1,14 @@
 """Path policy supplied to the configuration core by a platform integration.
 
-Linux remains the only shipped provider. Another platform can supply its own
-default config location and expansion without adding platform checks to the
-configuration parser or changing existing Linux settings.
+Linux retains its XDG locations. Windows uses per-user application data and
+expands the existing runtime-directory placeholder for endpoint metadata.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import sys
 from pathlib import Path
 from typing import Protocol
 
@@ -38,3 +39,51 @@ class LinuxPaths:
         if "${XDG_RUNTIME_DIR}" in value and not os.environ.get("XDG_RUNTIME_DIR"):
             value = value.replace("${XDG_RUNTIME_DIR}", f"/tmp/cornernote-{os.getuid()}")
         return os.path.expandvars(os.path.expanduser(value))
+
+
+class WindowsPaths:
+    """Per-user Windows locations, independent of MSYS2's Unix-style HOME."""
+
+    @property
+    def home(self) -> Path:
+        home = os.environ.get("USERPROFILE")
+        if not home and os.environ.get("HOMEPATH"):
+            home = os.environ.get("HOMEDRIVE", "") + os.environ["HOMEPATH"]
+        return Path(home) if home else Path.home()
+
+    @property
+    def config_path(self) -> Path:
+        roaming = os.environ.get("APPDATA")
+        root = Path(roaming) if roaming else self.home / "AppData" / "Roaming"
+        return root / "CornerNote" / "config.json"
+
+    @property
+    def runtime_dir(self) -> Path:
+        local = os.environ.get("LOCALAPPDATA")
+        root = Path(local) if local else self.home / "AppData" / "Local"
+        return root / "CornerNote"
+
+    def expand(self, value: str) -> str:
+        """Expand Windows/Python path notation without requiring Unix user IDs."""
+        environment = {key.casefold(): item for key, item in os.environ.items()}
+        # Keep old configurations usable. Windows stores local IPC metadata in
+        # its own user directory even when launched from an MSYS2 shell.
+        environment["xdg_runtime_dir"] = str(self.runtime_dir)
+
+        def replace_variable(match: re.Match[str]) -> str:
+            name = next(group for group in match.groups() if group is not None)
+            return environment.get(name.casefold(), match.group(0))
+
+        expanded = re.sub(
+            r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)",
+            replace_variable,
+            value,
+        )
+        if expanded == "~" or expanded.startswith(("~/", "~\\")):
+            expanded = str(self.home) + expanded[1:]
+        return expanded
+
+
+def default_paths() -> PathProvider:
+    """Choose the shipped host's paths without changing configuration parsing."""
+    return WindowsPaths() if sys.platform == "win32" else LinuxPaths()

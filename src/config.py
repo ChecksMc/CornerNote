@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from palette import CORE_PALETTE_KEYS, PALETTES, complete_palette, valid_color
-from paths import LinuxPaths, PathProvider
+from paths import PathProvider, default_paths
 
 Config = dict[str, Any]
 
-_DEFAULT_PATHS = LinuxPaths()
+_DEFAULT_PATHS = default_paths()
 # Preserve the existing import-time defaults for callers that use these names.
 CONFIG_PATH = _DEFAULT_PATHS.config_path
 CONFIG_DIR = CONFIG_PATH.parent

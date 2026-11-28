@@ -1,6 +1,7 @@
 """Core configuration works independently of the GTK frontend."""
 
 import json
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -120,7 +121,7 @@ class PathProviderTests(unittest.TestCase):
         with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root)}):
             self.assertEqual(provider.expand("${XDG_RUNTIME_DIR}/cornernote.sock"),
                              str(self.root / "cornernote.sock"))
-        with patch.dict(os.environ, {}, clear=True), patch.object(paths.os, "getuid", return_value=4242):
+        with patch.dict(os.environ, {}, clear=True), patch.object(paths.os, "getuid", return_value=4242, create=True):
             self.assertEqual(provider.expand("${XDG_RUNTIME_DIR}/cornernote.sock"),
                              "/tmp/cornernote-4242/cornernote.sock")
 
@@ -152,7 +153,7 @@ class PathProviderTests(unittest.TestCase):
             "future_platform": {"setting": "keep"},
         }), encoding="utf-8")
         with patch.dict(os.environ, {}, clear=True), \
-             patch.object(paths.os, "getuid", side_effect=AttributeError("unavailable")), \
+             patch.object(paths.os, "getuid", side_effect=AttributeError("unavailable"), create=True), \
              patch.object(paths.LinuxPaths, "config_path", new_callable=PropertyMock,
                           side_effect=AssertionError("Linux default requested")):
             loaded = config.load_config(paths=provider)
@@ -175,6 +176,65 @@ class PathProviderTests(unittest.TestCase):
         loaded = config.load_config(override, paths=provider)
         self.assertEqual(loaded["note_filename"], "Override.md")
         self.assertEqual(loaded["future_option"], 3)
+
+    def test_default_provider_follows_host_platform(self):
+        with patch.object(paths.sys, "platform", "win32"):
+            self.assertIsInstance(paths.default_paths(), paths.WindowsPaths)
+        with patch.object(paths.sys, "platform", "linux"):
+            self.assertIsInstance(paths.default_paths(), paths.LinuxPaths)
+
+    def test_windows_appdata_locations_do_not_use_xdg_or_unix_uid(self):
+        roaming, local = self.root / "Roaming", self.root / "Local"
+        provider = paths.WindowsPaths()
+        with patch.dict(os.environ, {
+            "APPDATA": str(roaming), "LOCALAPPDATA": str(local),
+            "XDG_CONFIG_HOME": "/wrong/config", "XDG_RUNTIME_DIR": "/wrong/runtime",
+        }, clear=True), patch.object(paths.os, "getuid", side_effect=AssertionError("Unix UID requested"), create=True):
+            self.assertEqual(provider.config_path, roaming / "CornerNote/config.json")
+            self.assertEqual(provider.runtime_dir, local / "CornerNote")
+            self.assertEqual(provider.expand("${XDG_RUNTIME_DIR}/cornernote.sock"),
+                             str(local / "CornerNote") + "/cornernote.sock")
+
+    def test_windows_home_fallback_uses_windows_profile_instead_of_msys_home(self):
+        profile = self.root / "Windows profile"
+        provider = paths.WindowsPaths()
+        with patch.dict(os.environ, {"USERPROFILE": str(profile), "HOME": "/msys/home/other"}, clear=True):
+            self.assertEqual(provider.config_path, profile / "AppData/Roaming/CornerNote/config.json")
+            self.assertEqual(provider.runtime_dir, profile / "AppData/Local/CornerNote")
+            self.assertEqual(provider.expand("~/Documents"), str(profile) + "/Documents")
+
+    def test_windows_variables_accept_percent_and_dollar_notation_case_insensitively(self):
+        provider = paths.WindowsPaths()
+        folder = str(self.root / "Notes and drafts")
+        with patch.dict(os.environ, {"CORNERNOTE_STORE": folder}, clear=True):
+            for value in ("%cornernote_store%/note.md", "${CORNERNOTE_STORE}/note.md", "$CORNERNOTE_STORE/note.md"):
+                with self.subTest(value=value):
+                    self.assertEqual(provider.expand(value), folder + "/note.md")
+            self.assertEqual(provider.expand("%MISSING%/${MISSING}/$MISSING"),
+                             "%MISSING%/${MISSING}/$MISSING")
+
+    def test_windows_configuration_loads_existing_schema_and_metadata_location(self):
+        roaming, local = self.root / "Roaming", self.root / "Local"
+        profile = self.root / "Profile"
+        provider = paths.WindowsPaths()
+        with patch.dict(os.environ, {
+            "APPDATA": str(roaming), "LOCALAPPDATA": str(local), "USERPROFILE": str(profile),
+        }, clear=True), patch.object(paths.os, "getuid", side_effect=AssertionError("Unix UID requested"), create=True):
+            loaded = config.load_config(paths=provider)
+        self.assertEqual(Path(loaded["socket_path"]), local / "CornerNote/cornernote.sock")
+        self.assertEqual(Path(loaded["default_vault_path"]), profile / "Documents")
+        self.assertEqual(loaded["layer"], "bottom")
+        self.assertEqual(loaded["theme_source"], "plasma")
+
+    def test_config_module_uses_windows_provider_for_import_time_defaults(self):
+        roaming = self.root / "Roaming"
+        spec = importlib.util.spec_from_file_location("cornernote_test_windows_config", ROOT / "src/config.py")
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(paths.sys, "platform", "win32"), \
+             patch.dict(os.environ, {"APPDATA": str(roaming)}, clear=True):
+            spec.loader.exec_module(module)
+        self.assertEqual(module.CONFIG_PATH, roaming / "CornerNote/config.json")
+        self.assertIsInstance(module._DEFAULT_PATHS, paths.WindowsPaths)
 
 
 if __name__ == "__main__":
