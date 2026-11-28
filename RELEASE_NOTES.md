@@ -16,6 +16,10 @@ autosave/recovery is the next planned priority after that checkpoint.
 
 ## Added
 
+- A per-user `CornerNote-Setup.exe` for Windows, built with Inno Setup and
+  published by Windows CI with a SHA-256 checksum. It installs the application
+  into local app data, validates the selected MSYS2 UCRT64 runtime, preserves
+  startup preferences, and registers a Windows uninstaller.
 - The first v2.0.0 portability increment separates GTK window management from
   session policy and placement. The existing Plasma Wayland overlay remains
   available, and other Linux desktops select a backend from actual display
@@ -81,7 +85,7 @@ autosave/recovery is the next planned priority after that checkpoint.
 - The interface still uses GTK 3. The Qt port and verification on additional
   real desktops and WMs remain open v2.0.0 work.
 - Windows remains experimental and requires an existing MSYS2 UCRT64 runtime;
-  its native CI and manual verification remain open.
+  the setup executable is unsigned, and manual verification remains open.
 - Normal windows have no hover tab or slide animation; the desktop
   controls placement, output selection, and stacking. X11 hints can be
   overridden by the WM.

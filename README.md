@@ -218,10 +218,16 @@ not register or replace global keybindings automatically.
 
 ## Install on Windows (experimental)
 
-Keep a clone or extracted source checkout in a permanent folder. Install
-[MSYS2](https://www.msys2.org/), open its **UCRT64** terminal, and update with
-`pacman -Syu` (reopen the terminal and repeat if requested). Then install the
-GTK 3 Python runtime:
+Download **CornerNote-Setup.exe** and its `.sha256` file from the Windows
+installer artifact or a release. Verify the checksum, then run the executable.
+The setup is per-user, needs no administrator access, installs CornerNote under
+`%LOCALAPPDATA%\Programs\CornerNote`, and registers a normal entry in
+**Settings → Apps → Installed apps**.
+
+The executable currently packages CornerNote itself, but not the GTK runtime.
+Install [MSYS2](https://www.msys2.org/), open its **UCRT64** terminal, and
+update with `pacman -Syu` (reopen the terminal and repeat if requested). Then
+install the GTK 3 Python runtime:
 
 ```sh
 pacman -S --needed mingw-w64-ucrt-x86_64-python \
@@ -233,19 +239,12 @@ This uses the official [GTK Windows setup](https://www.gtk.org/docs/installation
 and [PyGObject Windows setup](https://pygobject.gnome.org/getting_started.html#windows)
 with CornerNote's GTK 3 dependency.
 
-Open PowerShell in the checkout and run:
+Setup asks for the MSYS2 root, normally `C:\msys64`, and validates
+`ucrt64\bin\python.exe` and `pythonw.exe`. It also asks whether to preserve,
+enable, or disable login startup. The default preserves an earlier choice and
+keeps startup disabled on a fresh Windows installation.
 
-```powershell
-.\install-windows.ps1
-```
-
-To specify the MSYS2 location and enable optional login startup:
-
-```powershell
-.\install-windows.ps1 -Msys2Root C:\msys64 -Autostart
-```
-
-The script checks the existing runtime, preserves settings, and creates a
+The installer checks the existing runtime, preserves settings, and creates a
 **CornerNote** Start-menu shortcut. It also creates command wrappers under
 `%LOCALAPPDATA%\CornerNote\bin` without changing PATH. Open the Start-menu
 shortcut to start and show the note, or use PowerShell:
@@ -255,13 +254,19 @@ shortcut to start and show the note, or use PowerShell:
 ```
 
 The shortcut uses `pythonw.exe` through a bootstrap that sets the GTK runtime
-environment. `-Autostart` adds a per-user Startup shortcut for the hidden
-daemon. Installation never starts or restarts the daemon. Keep both
-the source checkout and MSYS2 runtime in place.
+environment. Installation never starts or restarts the daemon. Keep the MSYS2
+runtime in place. Reinstallation preserves settings and the saved login-startup
+choice unless you explicitly change it in setup.
 
-Use `-NoAutostart` to disable login startup explicitly. Reinstallation respects
-the saved choice; with no saved choice it retains an existing Startup
-shortcut or leaves startup off, preserving the Windows opt-in default.
+The executable is currently unsigned, so Windows SmartScreen may show an
+unrecognized-app warning. The accompanying SHA-256 file detects a corrupted or
+replaced download. Executable installations contain no Git metadata, so the
+built-in Git updater is unavailable; install a newer setup executable over the
+existing version instead.
+
+For development checkouts, `install-windows.ps1` remains the underlying setup
+helper and can still be run directly with `-Msys2Root`, `-Autostart`, or
+`-NoAutostart`.
 
 Settings are in `%APPDATA%\CornerNote\config.json`; local command endpoint
 metadata is in `%LOCALAPPDATA%\CornerNote\cornernote.sock`. Windows IPC uses
@@ -269,10 +274,11 @@ authenticated loopback TCP on a dynamically assigned port, with its token in
 a file restricted to the current Windows user. The `.sock` file holds
 metadata, rather than a Unix socket.
 
-To remove the Windows launchers, save your draft, choose **Quit**, then run
-`.\uninstall-windows.ps1`. Add `-PurgeConfig` to remove default settings too.
-The uninstaller preserves vault notes and the source checkout, and does not
-stop a running daemon.
+To uninstall, save your draft, choose **Quit**, then remove CornerNote from
+**Settings → Apps → Installed apps**. The uninstaller preserves settings and
+vault notes and does not stop a running daemon. A development checkout can
+still use `.\uninstall-windows.ps1`; add `-PurgeConfig` only when default
+settings should also be removed.
 
 ## Start at login
 

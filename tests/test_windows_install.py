@@ -48,6 +48,24 @@ def startup_preference_script():
     return match.group(1)
 
 
+def setup_executable_script():
+    return (ROOT / "packaging/windows/CornerNote.iss").read_text(encoding="utf-8")
+
+
+def test_windows_setup_is_per_user_executable_and_reuses_install_contract():
+    source = setup_executable_script()
+    assert "PrivilegesRequired=lowest" in source
+    assert r"DefaultDirName={localappdata}\Programs\CornerNote" in source
+    assert "OutputBaseFilename=CornerNote-Setup" in source
+    assert r'Source: "..\..\src\*"' in source
+    assert 'Excludes: "__pycache__,*.pyc,*.pyo"' in source
+    assert r"{app}\install-windows.ps1" in source
+    assert r"{app}\uninstall-windows.ps1" in source
+    assert "-Msys2Root" in source
+    assert "RuntimeIsValid" in source
+    assert "CurStep <> ssPostInstall" in source
+
+
 @pytest.mark.parametrize("saved,existing,requested,expected", [
     (None, False, "keep", False), (None, True, "keep", True),
     (False, True, "keep", False), (True, False, "keep", True),
