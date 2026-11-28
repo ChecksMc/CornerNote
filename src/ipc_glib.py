@@ -77,6 +77,7 @@ def start_server(
     socket_path: str | os.PathLike[str],
     on_toggle: Callable[[], None],
     *,
+    on_show: Callable[[], None] | None = None,
     glib: Any = None,
     transport_factory: Callable[
         [str | os.PathLike[str], Callable[[], None]], CommandServer
@@ -93,4 +94,8 @@ def start_server(
     if transport_factory is None:
         from ipc import UnixSocketServer
         transport_factory = UnixSocketServer
-    return GLibServer(transport_factory(socket_path, on_toggle), glib)
+    server = (
+        transport_factory(socket_path, on_toggle)
+        if on_show is None else transport_factory(socket_path, on_toggle, on_show=on_show)
+    )
+    return GLibServer(server, glib)

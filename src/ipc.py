@@ -63,9 +63,13 @@ def _remove_stale_endpoint(path: Path) -> None:
 class UnixSocketServer:
     """Private Unix socket with explicit descriptor and endpoint ownership."""
 
-    def __init__(self, socket_path: str | os.PathLike[str], on_toggle: Callable[[], None]) -> None:
+    def __init__(
+        self, socket_path: str | os.PathLike[str], on_toggle: Callable[[], None],
+        *, on_show: Callable[[], None] | None = None,
+    ) -> None:
         self.path = Path(socket_path)
         self._on_toggle = on_toggle
+        self._on_show = on_show
         self._socket: socket.socket | None = None
         self._endpoint: os.stat_result | None = None
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -105,7 +109,7 @@ class UnixSocketServer:
             connection.settimeout(0.2)
             payload = connection.recv(MAX_COMMAND_BYTES + 1)
             try:
-                response = dispatch_command(payload, self._on_toggle)
+                response = dispatch_command(payload, self._on_toggle, self._on_show)
             except Exception:
                 _LOG.exception("CornerNote IPC command failed")
                 response = b"error: command failed\n"

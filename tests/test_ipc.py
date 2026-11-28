@@ -19,6 +19,13 @@ import ipc_protocol
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_show_dispatches_without_toggling_and_requires_a_handler(self):
+        toggle, show = Mock(), Mock()
+        self.assertEqual(ipc.dispatch_command(b"show\n", toggle, show), b"ok\n")
+        show.assert_called_once_with()
+        toggle.assert_not_called()
+        self.assertIn(b"unsupported", ipc.dispatch_command(b"show\n", toggle))
+
     def test_toggle_dispatches_once_and_acknowledges(self):
         toggle = Mock()
         self.assertEqual(ipc.dispatch_command(b"toggle\n", toggle), b"ok\n")
@@ -42,6 +49,14 @@ class ProtocolTests(unittest.TestCase):
 
 
 class SocketTests(unittest.TestCase):
+    def test_show_command_uses_the_supplied_show_handler(self):
+        show = Mock()
+        server = ipc.UnixSocketServer(self.path, self.toggle, on_show=show)
+        self.addCleanup(server.close)
+        self.assertEqual(self.command(server, b"show\n"), b"ok\n")
+        show.assert_called_once_with()
+        self.toggle.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
