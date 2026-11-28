@@ -7,6 +7,7 @@ expands the existing runtime-directory placeholder for endpoint metadata.
 from __future__ import annotations
 
 import os
+import ntpath
 import re
 import sys
 from pathlib import Path
@@ -87,3 +88,24 @@ class WindowsPaths:
 def default_paths() -> PathProvider:
     """Choose the shipped host's paths without changing configuration parsing."""
     return WindowsPaths() if sys.platform == "win32" else LinuxPaths()
+
+
+def validate_windows_note_path(value: str | Path) -> None:
+    """Prevent device or stream writes masquerading as ordinary note files."""
+    if sys.platform != "win32":
+        return
+    _drive, tail = ntpath.splitdrive(os.fspath(value))
+    reserved = getattr(ntpath, "isreserved", None)
+    for component in re.split(r"[\\/]", tail):
+        if component in ("", ".", ".."):
+            continue
+        # Retain Python 3.10 support, before ntpath.isreserved was available.
+        stem = component.split(".", 1)[0].rstrip(" .").upper()
+        invalid = (
+            component.endswith((".", " "))
+            or re.search(r'[<>:"|?*\x00-\x1f]', component)
+            or stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)
+        )
+        if invalid or (reserved is not None and reserved(component)):
+            raise ValueError(f"Invalid Windows note path component: {component}")

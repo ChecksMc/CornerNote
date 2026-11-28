@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 from config import Config
+from paths import validate_windows_note_path as _validate_windows_path
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -80,6 +81,7 @@ def write_note(
         config.get("note_filename", "QuickNotes.md"), date_text or "Undated", title
     )
     path = target_dir / filename
+    _validate_windows_path(path)
     heading = (
         f"# {date_text}: {title.strip() or 'Quick note'}"
         if date_text
@@ -100,13 +102,14 @@ def append_to_file(
     config: Config, title_path: str, content: str, date_tag: str = "", folder: str = ""
 ) -> Path:
     """Append a dated Markdown entry to a file path inside the configured vault."""
-    vault = Path(
-        os.path.expandvars(os.path.expanduser(config["default_vault_path"]))
-    ).resolve()
+    raw_vault = os.path.expandvars(os.path.expanduser(config["default_vault_path"]))
+    _validate_windows_path(raw_vault)
+    vault = Path(raw_vault).resolve()
     if not vault.is_dir():
         raise FileNotFoundError(f"Vault directory does not exist: {vault}")
     base_dir = vault
     if folder and folder != "(root)":
+        _validate_windows_path(folder)
         if Path(folder).name != folder or folder in (".", ".."):
             raise ValueError("Invalid vault folder selection")
         base_dir = (vault / folder).resolve()
@@ -114,8 +117,12 @@ def append_to_file(
             raise ValueError(
                 f"Vault folder does not exist or escapes the vault: {folder}"
             )
-    supplied_path = Path(os.path.expandvars(os.path.expanduser(title_path.strip())))
+    _validate_windows_path(title_path)
+    expanded = os.path.expandvars(os.path.expanduser(title_path.strip()))
+    _validate_windows_path(expanded)
+    supplied_path = Path(expanded)
     target = supplied_path if supplied_path.is_absolute() else base_dir / supplied_path
+    _validate_windows_path(target)
     target = target.resolve()
     if target.suffix.lower() != ".md":
         raise ValueError("Append mode requires a .md filepath in the title field")
