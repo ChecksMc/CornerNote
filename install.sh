@@ -80,15 +80,17 @@ if ! dependencies_available; then
   if command -v apt-get >/dev/null 2>&1; then
     install_packages apt-get install -y python3 python3-gi python3-cairo gir1.2-gtk-3.0
   elif command -v rpm-ostree >/dev/null 2>&1; then
-    install_packages rpm-ostree install python3 python3-gobject python3-cairo
+    install_packages rpm-ostree install python3 python3-gobject python3-cairo gtk3
     echo "System packages are layered. Reboot, then run install.sh again." >&2
     exit 0
   elif command -v dnf >/dev/null 2>&1; then
-    install_packages dnf install -y python3 python3-gobject python3-cairo
+    install_packages dnf install -y python3 python3-gobject python3-cairo gtk3
   elif command -v pacman >/dev/null 2>&1; then
-    install_packages pacman --needed --noconfirm -S python python-gobject python-cairo
+    install_packages pacman --needed --noconfirm -S python python-gobject python-cairo gtk3
   elif command -v zypper >/dev/null 2>&1; then
-    install_packages zypper --non-interactive install python3 python3-gobject python3-cairo
+    install_packages zypper --non-interactive install \
+      python3 python3-gobject python3-gobject-Gdk python3-cairo \
+      libgtk-3-0 typelib-1_0-Gtk-3_0
   else
     echo "Could not identify a supported package manager." >&2
     echo "Install Python 3, PyGObject, GTK 3, and Cairo manually, then rerun install.sh." >&2
@@ -171,7 +173,13 @@ systemd_session_available() {
     [[ -n "${DISPLAY:-}" ]] || return 1
     display_entry="DISPLAY=${DISPLAY}"
   fi
-  [[ $'\n'"${manager_environment}"$'\n' == *$'\n'"${display_entry}"$'\n'* ]]
+  [[ $'\n'"${manager_environment}"$'\n' == *$'\n'"${display_entry}"$'\n'* ]] || return 1
+  # X11 display access may depend on a session-specific cookie file. A manager
+  # with the right DISPLAY but missing/different XAUTHORITY cannot open it.
+  if [[ "${SESSION_TYPE}" == x11 && -n "${XAUTHORITY:-}" ]]; then
+    [[ $'\n'"${manager_environment}"$'\n' == *$'\n'"XAUTHORITY=${XAUTHORITY}"$'\n'* ]] || return 1
+  fi
+  return 0
 }
 
 if systemd_session_available; then

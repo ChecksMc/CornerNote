@@ -149,6 +149,38 @@ esac
         self.assertIn("apt-get install -y python3 python3-gi python3-cairo gir1.2-gtk-3.0", self.commands)
         self.assertNotIn("gtklayershell", self.commands)
 
+    def test_other_package_managers_install_explicit_gtk3_dependencies(self):
+        package_stub = (self.bin / "apt-get").read_text()
+        (self.bin / "apt-get").unlink()
+        for manager, expected in (
+            ("dnf", "install -y python3 python3-gobject python3-cairo gtk3"),
+            ("pacman", "--needed --noconfirm -S python python-gobject python-cairo gtk3"),
+            ("zypper", "--non-interactive install python3 python3-gobject "
+             "python3-gobject-Gdk python3-cairo libgtk-3-0 typelib-1_0-Gtk-3_0"),
+        ):
+            with self.subTest(manager=manager):
+                package = self.bin / manager
+                package.write_text(package_stub.replace("apt-get", manager))
+                package.chmod(0o755)
+                Path(self.env["GTK_READY"]).unlink()
+                Path(self.env["INSTALL_LOG"]).unlink(missing_ok=True)
+                self.assert_installed(self.run_installer())
+                self.assertIn(manager + " " + expected, self.commands)
+                self.assertNotIn("gtk-layer-shell", self.commands)
+                package.unlink()
+
+    def test_rpm_ostree_layers_explicit_gtk3_and_requests_reboot(self):
+        package = self.bin / "rpm-ostree"
+        package.write_text((self.bin / "apt-get").read_text().replace("apt-get", "rpm-ostree"))
+        package.chmod(0o755)
+        (self.bin / "apt-get").unlink()
+        Path(self.env["GTK_READY"]).unlink()
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, self.output)
+        self.assertIn("rpm-ostree install python3 python3-gobject python3-cairo gtk3", self.commands)
+        self.assertIn("Reboot, then run install.sh again", self.output)
+        self.assertFalse((self.home / ".local/bin").exists())
+
     def test_core_dependency_failure_does_not_install_launchers(self):
         Path(self.env["GTK_READY"]).unlink()
         result = self.run_installer(CORE_INSTALL_FAIL="1")
@@ -193,6 +225,22 @@ esac
         self.assertIn("systemctl --user enable cornernote.service", self.commands)
         self.assertIn("save any open draft first", self.output)
         self.assertNotIn("XDG_CURRENT_DESKTOP=", self.service.read_text())
+
+    def test_x11_service_requires_matching_session_xauthority(self):
+        authority = str(self.home / ".Xauthority-session")
+        for manager_environment in ("DISPLAY=:9", "DISPLAY=:9\nXAUTHORITY=/wrong/cookie"):
+            with self.subTest(manager_environment=manager_environment):
+                self.assert_installed(self.run_installer(
+                    XAUTHORITY=authority, MANAGER_AVAILABLE="1",
+                    MANAGER_ENVIRONMENT=manager_environment, GRAPHICAL_ACTIVE="1"))
+                self.assertTrue(self.autostart.exists())
+                self.assertFalse(self.service.exists())
+        self.assert_installed(self.run_installer(
+            XAUTHORITY=authority, MANAGER_AVAILABLE="1",
+            MANAGER_ENVIRONMENT="DISPLAY=:9\nXAUTHORITY=" + authority,
+            GRAPHICAL_ACTIVE="1"))
+        self.assertTrue(self.service.exists())
+        self.assertFalse(self.autostart.exists())
 
     def test_wayland_service_requires_matching_wayland_display(self):
         self.assert_installed(self.run_installer(
