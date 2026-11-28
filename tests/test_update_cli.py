@@ -40,6 +40,25 @@ class UpdateCliTests(unittest.TestCase):
         config.assert_not_called()
         daemon.assert_not_called()
 
+    def test_launch_loads_config_and_uses_the_launcher(self):
+        config = {"socket_path": "endpoint"}
+        with patch.object(cli, "load_config", return_value=config), \
+                patch.object(cli, "launch") as launch, \
+                patch.object(cli, "send_command") as daemon:
+            result, _, errors = self.run_command("launch")
+        self.assertEqual((result, errors), (0, ""))
+        self.assertEqual(launch.call_args.args[0], config)
+        daemon.assert_not_called()
+
+    def test_show_opens_existing_daemon_without_launching(self):
+        with patch.object(cli, "load_config", return_value={"socket_path": "endpoint"}), \
+                patch.object(cli, "launch") as launch, \
+                patch.object(cli, "send_command") as daemon:
+            result, _, errors = self.run_command("show")
+        self.assertEqual((result, errors), (0, ""))
+        daemon.assert_called_once_with("endpoint", "show")
+        launch.assert_not_called()
+
     def test_install_uses_checked_revision_and_explains_restart(self):
         from updater import UpdateInfo
         info = UpdateInfo("a" * 40, "b" * 40, "main")

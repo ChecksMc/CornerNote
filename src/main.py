@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""CornerNote GTK 3 / gtk-layer-shell daemon for KDE Plasma on Wayland."""
+"""CornerNote GTK frontend and daemon for Linux and Windows."""
 
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import ExitStack
 import os
-import signal
 import sys
 import time
 from pathlib import Path
@@ -16,35 +16,46 @@ try:
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
-    gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as LayerShell, Pango
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 except (ImportError, ValueError) as exc:
     print(
-        "CornerNote requires PyGObject GTK 3 and gtk-layer-shell. "
-        "On Fedora install python3-gobject python3-cairo gtk-layer-shell.",
+        "CornerNote requires PyGObject, GTK 3 and Cairo. "
+        "On Fedora install python3-gobject python3-cairo gtk3; "
+        "on Windows use the MSYS2 UCRT64 setup in README.md.",
         file=sys.stderr,
     )
     raise SystemExit(1) from exc
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from ipc import start_server
+from runtime import start_server, install_shutdown_signals, watch_suspend_resume as watch_host_sleep
+from desktop import create_backend
+from desktop_contract import BackendFactory
+from host_contract import SleepMonitorFactory, Subscription
 from history_view import HistoryPage
 from markdown_render import render_markdown
 from markdown_view import apply_spans, make_view, show_markdown
-from obsidian import append_to_file, write_note
+import note_service
 from settings_view import SettingsPage
 from state import Mode, NoteState
-from style import CONFIG_PATH, Config, build_css, load_config, save_config
+from config import CONFIG_PATH, Config, load_config, save_config
+from style import build_css
 
 
 class CornerNote(Gtk.Window):
     """Single overlay window; GTK owns all event and animation scheduling."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self, config: Config, *, backend_factory: BackendFactory | None = None,
+        config_path: str | Path | None = None,
+        autostart_manager: Any = None,
+    ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.config = config
-        self.config_path = Path(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
+        self.config_path = Path(
+            config_path if config_path is not None
+            else os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH)
+        )
         self.state = NoteState()
         self.pointer_inside = False
         self.dropdown_open = False
@@ -54,19 +65,19 @@ class CornerNote(Gtk.Window):
         self.collapse_source: int | None = None
         self.theme_refresh_source: int | None = None
         self.resume_source: int | None = None
-        self.sleep_subscription: int | None = None
-        self.system_bus: Gio.DBusConnection | None = None
+        self.sleep_monitor: Subscription | None = None
         self.animation_start = 0.0
         self.animation_from = 0
         self.animation_to = 0
-        self.position_vertical_edge = LayerShell.Edge.TOP
         self.position_vertical_base = 0
         self.active_monitor: Any | None = None
-        self.current_layer: Any | None = None
         self.theme_monitors: list[Gio.FileMonitor] = []
+        self.display_handlers: list[tuple[Any, int]] = []
         self.active_search_dialog: Gtk.FileChooserDialog | None = None
         self._updating_append_controls = False
         self._title_was_filepath = False
+        self._quit_pending = False
+        self.autostart_manager = autostart_manager
 
         self.set_title("CornerNote")
         self.set_name("cornernote")
@@ -76,10 +87,11 @@ class CornerNote(Gtk.Window):
         self.set_size_request(config["width"], config["height"])
         self.set_app_paintable(True)
 
-        LayerShell.init_for_window(self)
-        self._configure_layer_surface()
+        self.desktop = (backend_factory or create_backend)(self, config)
+        self.desktop.initialize()
+        self._sync_layer()
         self._apply_position(initial=True)
-        LayerShell.set_keyboard_interactivity(self, False)
+        self.desktop.set_keyboard_interactivity(False)
 
         self._build_ui()
         self._install_accelerators()
@@ -91,12 +103,20 @@ class CornerNote(Gtk.Window):
         self.connect("leave-notify-event", self._on_leave)
         self.connect("key-press-event", self._on_key)
         self.connect("delete-event", self._on_delete)
+        self.connect("destroy", self._on_destroy)
         self.connect("realize", lambda *_: self._refresh_clock())
         display = Gdk.Display.get_default()
         if display is not None:
-            display.connect("monitor-added", self._on_monitors_changed)
-            display.connect("monitor-removed", self._on_monitors_changed)
-        self.show_all()
+            for event in ("monitor-added", "monitor-removed"):
+                self.display_handlers.append(
+                    (display, display.connect(event, self._on_monitors_changed))
+                )
+        self.settings_page.set_desktop(self.desktop.selection)
+        if self.desktop.selection.capabilities.edge_overlay:
+            self.show_all()
+        else:
+            # Populate children without briefly mapping the managed window.
+            self.get_child().show_all()
         self.page_stack.set_visible_child_name("note")
         self.dialog_box.hide()
         self.status_label.hide()
@@ -104,66 +124,27 @@ class CornerNote(Gtk.Window):
         self._clock_source = GLib.timeout_add_seconds(30, self._refresh_clock)
         self.settings_page.update_panel.configure(self.config.get("auto_update", False))
 
-    def _configure_layer_surface(self) -> None:
-        """Set up the layer surface; stacking is applied by ``_sync_layer``."""
-        LayerShell.set_namespace(self, "cornernote")
-        # Do not reserve screen space for the note. A zero zone only avoids
-        # other layer-shell surfaces: Plasma's own panels are not layer-shell
-        # surfaces, so the stacking layer decides whether panels cover it.
-        LayerShell.set_exclusive_zone(self, 0)
-        self.current_layer = None
-        self._sync_layer()
-
-    def _desired_layer(self) -> Any:
-        """Return the layer for the configured stacking mode and open state.
-
-        On KWin, ``TOP`` can share its layer with Plasma panels. ``BOTTOM``
-        reliably stays below panels, but also below regular application windows.
-        ``auto`` raises the note to ``OVERLAY`` only while it is open.
-        """
-        mode = self.config.get("layer", "bottom")
-        if mode == "overlay" or (mode == "auto" and self.expanded):
-            return LayerShell.Layer.OVERLAY
-        return LayerShell.Layer.BOTTOM
-
     def _sync_layer(self) -> None:
-        """Apply the desired stacking layer when it differs from the current one."""
-        layer = self._desired_layer()
-        if layer != self.current_layer:
-            LayerShell.set_layer(self, layer)
-            self.current_layer = layer
+        """Apply stacking through the current desktop integration."""
+        self.desktop.sync_stacking(self.expanded)
 
-    def watch_suspend_resume(self) -> None:
-        """Subscribe to logind sleep notifications and restore the layer surface."""
+    def watch_suspend_resume(
+        self, monitor_factory: SleepMonitorFactory = watch_host_sleep
+    ) -> None:
+        """Use the host's sleep subscription without depending on its event API."""
+        if self.sleep_monitor is not None:
+            self.sleep_monitor.close()
+            self.sleep_monitor = None
         try:
-            self.system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-            self.sleep_subscription = self.system_bus.signal_subscribe(
-                "org.freedesktop.login1",
-                "org.freedesktop.login1.Manager",
-                "PrepareForSleep",
-                "/org/freedesktop/login1",
-                None,
-                Gio.DBusSignalFlags.NONE,
-                self._on_prepare_for_sleep,
-            )
+            self.sleep_monitor = monitor_factory(self._on_sleep_changed)
         except (GLib.Error, OSError) as exc:
             print(
                 f"[cornernote] suspend notifications unavailable: {exc}",
                 file=sys.stderr,
             )
 
-    def _on_prepare_for_sleep(
-        self,
-        _connection: Gio.DBusConnection,
-        _sender: str,
-        _path: str,
-        _interface: str,
-        _signal: str,
-        parameters: GLib.Variant,
-        _user_data: Any = None,
-    ) -> None:
+    def _on_sleep_changed(self, sleeping: bool) -> None:
         """Prepare the overlay before sleep and schedule restoration after wake."""
-        sleeping = bool(parameters.unpack()[0])
         print(
             f"[cornernote] sleep notification: {'suspending' if sleeping else 'resuming'}",
             file=sys.stderr,
@@ -173,8 +154,9 @@ class CornerNote(Gtk.Window):
             self._cancel_collapse()
             self._stop_animation()
             self.pointer_inside = False
-            self.expanded = self.state.forced_open
-            LayerShell.set_keyboard_interactivity(self, self.expanded)
+            if self.desktop.selection.capabilities.edge_overlay:
+                self.expanded = self.state.forced_open
+            self.desktop.set_keyboard_interactivity(self.expanded)
             self._sync_layer()
             return
         if self.resume_source is not None:
@@ -189,13 +171,19 @@ class CornerNote(Gtk.Window):
         self.resume_source = None
         self._cancel_collapse()
         self._stop_animation()
+        if not self.desktop.selection.capabilities.edge_overlay:
+            # Keep managed fallback windows exactly as visible/hidden as before
+            # sleep. There is no layer surface to recreate.
+            self._refresh_clock()
+            return GLib.SOURCE_REMOVE
         self.pointer_inside = False
         self.expanded = self.state.forced_open
         self.dropdown_open = False
         self.file_chooser_open = False
         self.hide()
-        self._configure_layer_surface()
-        LayerShell.set_keyboard_interactivity(self, self.expanded)
+        self.desktop.restore()
+        self._sync_layer()
+        self.desktop.set_keyboard_interactivity(self.expanded)
         self.active_monitor = None
         self._apply_position(initial=True)
         self.show()
@@ -212,15 +200,12 @@ class CornerNote(Gtk.Window):
         GLib.idle_add(self._refresh_monitor)
 
     def _refresh_monitor(self) -> bool:
-        _display, monitor, _index = self._monitor_selection()
-        if monitor is not None and monitor != self.active_monitor:
-            self._apply_position()
+        self._apply_position()
         return GLib.SOURCE_REMOVE
 
     def idle_margin(self) -> int:
-        """Return the layer-shell margin that leaves the configured tab visible."""
-        peek = round(self.config["height"] * self.config["idle_fraction"])
-        return self.position_vertical_base - (self.config["height"] - peek)
+        """Return the backend's position for a collapsed note."""
+        return self.desktop.idle_position
 
     def _monitor_selection(self) -> tuple[Any | None, Any | None, int]:
         """Resolve the configured display and return its GDK index."""
@@ -243,73 +228,12 @@ class CornerNote(Gtk.Window):
         return display, monitor, index
 
     def _apply_position(self, initial: bool = False) -> None:
-        """Anchor to a 3x3 screen reference, then apply signed pixel offsets."""
+        """Let the desktop integration position the note where supported."""
         self._stop_animation()
         _display, monitor, _monitor_index = self._monitor_selection()
-        if monitor is not None:
-            if initial or monitor != self.active_monitor:
-                LayerShell.set_monitor(self, monitor)
-                self.active_monitor = monitor
-            geometry = monitor.get_geometry()
-            screen_width, screen_height = geometry.width, geometry.height
-        else:
-            screen = Gdk.Screen.get_default()
-            screen_width = screen.get_width() if screen else self.config["width"]
-            screen_height = screen.get_height() if screen else self.config["height"]
-
-        edges = (
-            LayerShell.Edge.TOP,
-            LayerShell.Edge.BOTTOM,
-            LayerShell.Edge.LEFT,
-            LayerShell.Edge.RIGHT,
-        )
-        for edge in edges:
-            LayerShell.set_anchor(self, edge, False)
-            LayerShell.set_margin(self, edge, 0)
-
-        horizontal = self.config.get("position_horizontal", "right")
-        if horizontal == "left":
-            x_edge = LayerShell.Edge.LEFT
-            x_margin = self.config.get("offset_x", 0)
-        elif horizontal == "center":
-            x_edge = LayerShell.Edge.LEFT
-            x_margin = round(
-                (screen_width - self.config["width"]) / 2
-            ) + self.config.get("offset_x", 0)
-        else:
-            x_edge = LayerShell.Edge.RIGHT
-            x_margin = self.config.get("margin_right", 20) - self.config.get(
-                "offset_x", 0
-            )
-        LayerShell.set_anchor(self, x_edge, True)
-        LayerShell.set_margin(self, x_edge, int(x_margin))
-
-        vertical = self.config.get("position_vertical", "top")
-        offset_y = self.config.get("offset_y", 0)
-        visible_tab = max(
-            1, round(self.config["height"] * self.config["idle_fraction"])
-        )
-        if vertical == "top":
-            y_edge = LayerShell.Edge.TOP
-            y_margin = max(offset_y, 1 - visible_tab)
-        elif vertical == "center":
-            y_edge = LayerShell.Edge.TOP
-            y_margin = round((screen_height - self.config["height"]) / 2) + offset_y
-        else:
-            y_edge = LayerShell.Edge.BOTTOM
-            y_margin = -min(offset_y, visible_tab - 1)
-        LayerShell.set_anchor(self, y_edge, True)
-        self.position_vertical_edge = y_edge
-        self.position_vertical_base = int(y_margin)
-        LayerShell.set_margin(
-            self,
-            y_edge,
-            (
-                self.idle_margin()
-                if initial or not self.expanded
-                else self.position_vertical_base
-            ),
-        )
+        self.active_monitor = monitor
+        self.desktop.apply_position(monitor, initial, self.expanded)
+        self.position_vertical_base = self.desktop.open_position
 
     def _build_ui(self) -> None:
         """Construct the note editor, status area, and root layout."""
@@ -336,6 +260,8 @@ class CornerNote(Gtk.Window):
             self._show_status,
             self._on_folder_popup,
             self._on_chooser_changed,
+            on_autostart_change=self._save_autostart_preference,
+            autostart_manager=self.autostart_manager,
         )
         self.page_stack.add_named(self.settings_page, "settings")
         self.history_page = HistoryPage()
@@ -376,6 +302,11 @@ class CornerNote(Gtk.Window):
         self.history_button.set_tooltip_text("Browse saved notes · Ctrl+H")
         self.history_button.connect("clicked", lambda *_: self._toggle_history())
         header.pack_end(self.history_button, False, False, 2)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            quit_button = Gtk.Button(label="Quit")
+            quit_button.set_tooltip_text("Quit CornerNote; confirm before discarding a draft")
+            quit_button.connect("clicked", lambda *_: self._request_quit())
+            header.pack_end(quit_button, False, False, 2)
         return header
 
     def _build_note_page(self) -> Gtk.Box:
@@ -482,7 +413,8 @@ class CornerNote(Gtk.Window):
 
         self.dialog_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.dialog_box.get_style_context().add_class("cn-dialog")
-        self.dialog_box.pack_start(Gtk.Label(label="Discard draft?"), True, True, 2)
+        self.discard_prompt_label = Gtk.Label(label="Discard draft?")
+        self.dialog_box.pack_start(self.discard_prompt_label, True, True, 2)
         self.discard_yes = Gtk.Button(label="[ Yes ]")
         no = Gtk.Button(label="[ No ]")
         self.discard_yes.connect("clicked", lambda *_: self._resolve_discard(True))
@@ -567,6 +499,11 @@ class CornerNote(Gtk.Window):
         save_config(updated, self.config_path)
         self.config.update(updated)
         self._refresh_css()
+
+    def _save_autostart_preference(self, enabled: bool) -> None:
+        updated = dict(self.config, autostart=enabled)
+        save_config(updated, self.config_path)
+        self.config.update(updated)
 
     def _on_chooser_changed(self, opened: bool) -> None:
         """Keep the overlay open while a file or appearance picker is active."""
@@ -775,7 +712,9 @@ class CornerNote(Gtk.Window):
         self.content_view.grab_focus()
 
     def _on_enter(self, _widget: Any, event: Any) -> bool:
-        """Expand the note when the pointer enters its layer surface."""
+        """Expand an edge overlay when the pointer enters its exposed tab."""
+        if not self.desktop.selection.capabilities.edge_overlay:
+            return False
         if event.detail == Gdk.NotifyType.INFERIOR:
             return False
         self.pointer_inside = True
@@ -785,6 +724,8 @@ class CornerNote(Gtk.Window):
 
     def _on_leave(self, _widget: Any, event: Any) -> bool:
         """Schedule collapse after pointer and transient menus leave."""
+        if not self.desktop.selection.capabilities.edge_overlay:
+            return False
         if event.detail == Gdk.NotifyType.INFERIOR:
             return False
         self.pointer_inside = False
@@ -800,10 +741,13 @@ class CornerNote(Gtk.Window):
     def _animate_to(
         self, target: int, on_done: Callable[[], None] | None = None
     ) -> None:
-        """Animate the active edge margin; call ``on_done`` once it arrives."""
+        """Animate a backend position; call ``on_done`` once it arrives."""
         self._stop_animation()
-        edge = self.position_vertical_edge
-        current = LayerShell.get_margin(self, edge)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            if on_done is not None:
+                on_done()
+            return
+        current = self.desktop.get_position()
         self.animation_from = current
         self.animation_to = target
         self.animation_start = time.monotonic()
@@ -816,7 +760,7 @@ class CornerNote(Gtk.Window):
             value = round(
                 self.animation_from + (self.animation_to - self.animation_from) * eased
             )
-            LayerShell.set_margin(self, edge, value)
+            self.desktop.set_position(value)
             if progress >= 1.0:
                 self.animation_source = None
                 if on_done is not None:
@@ -840,6 +784,8 @@ class CornerNote(Gtk.Window):
 
     def _schedule_collapse(self) -> None:
         """Schedule a deferred collapse after pointer leave."""
+        if not self.desktop.selection.capabilities.edge_overlay:
+            return
         self._cancel_collapse()
 
         def finish() -> bool:
@@ -863,10 +809,14 @@ class CornerNote(Gtk.Window):
     def expand(self, focus: bool = False) -> None:
         """Reveal the overlay and optionally focus the active editor."""
         self.expanded = True
-        LayerShell.set_keyboard_interactivity(self, True)
+        self.desktop.set_keyboard_interactivity(True)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            self.show()
         # Raise after sliding out so the note emerges from behind a panel on
         # the same edge instead of drawing its hidden part over the panel.
         self._animate_to(self.position_vertical_base, on_done=self._sync_layer)
+        if focus:
+            self.desktop.focus_on_expand()
         if not focus or self.page_stack.get_visible_child_name() == "settings":
             return
         if self.page_stack.get_visible_child_name() == "history":
@@ -885,7 +835,10 @@ class CornerNote(Gtk.Window):
             return
         self._cancel_collapse()
         self.expanded = False
-        LayerShell.set_keyboard_interactivity(self, False)
+        self.desktop.set_keyboard_interactivity(False)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            self.hide()
+            return
         # Lower before sliding away so the collapsing note tucks behind panels.
         self._sync_layer()
         self._animate_to(self.idle_margin())
@@ -893,14 +846,14 @@ class CornerNote(Gtk.Window):
     def force_open(self) -> None:
         """Open the overlay and retain it until toggled closed."""
         self.state.forced_open = True
-        LayerShell.set_keyboard_interactivity(self, True)
-        self.present()
+        self.desktop.set_keyboard_interactivity(True)
         self.expand(focus=True)
+        self.present()
 
     def force_close(self) -> None:
         """Clear forced-open mode and collapse when the pointer is outside."""
         self.state.forced_open = False
-        if not self.pointer_inside:
+        if not self.pointer_inside or not self.desktop.selection.capabilities.edge_overlay:
             self.collapse()
 
     def toggle(self) -> None:
@@ -1127,11 +1080,16 @@ class CornerNote(Gtk.Window):
         if not self.state.ask_discard():
             self.force_close()
             return
+        self.discard_prompt_label.set_text(
+            "Discard draft and quit?" if self._quit_pending else "Discard draft?"
+        )
         self.dialog_box.show_all()
         self.discard_yes.grab_focus()
 
     def _resolve_discard(self, discard: bool) -> None:
         """Apply the chosen discard response and restore editor focus."""
+        quit_after_discard = discard and self._quit_pending
+        self._quit_pending = False
         if discard:
             self.state.confirm_discard()
             self._clear_editor()
@@ -1140,39 +1098,36 @@ class CornerNote(Gtk.Window):
             self.state.cancel_discard()
             self._focus_editor()
         self.dialog_box.hide()
+        if quit_after_discard:
+            Gtk.main_quit()
+
+    def _request_quit(self) -> None:
+        """Let managed-window users exit the daemon without losing a draft."""
+        self._sync_draft()
+        if not self.state.draft.has_content():
+            Gtk.main_quit()
+            return
+        self._quit_pending = True
+        self._show_note_page()
+        self.force_open()
+        self._open_discard_prompt()
 
     def commit_note(self) -> None:
         """Persist the current draft and clear it only after success."""
         if self.page_stack.get_visible_child_name() != "note":
             return
         self._sync_draft()
-        draft = self.state.draft
-        if not draft.has_content():
-            self._show_status("Nothing to save.")
-            return
         try:
-            if draft.append_mode:
-                destination = append_to_file(
-                    self.config,
-                    draft.title,
-                    draft.content,
-                    draft.date_tag,
-                    draft.folder,
-                )
-            else:
-                destination = write_note(
-                    self.config,
-                    draft.title,
-                    draft.content,
-                    draft.date_tag,
-                    draft.folder,
-                )
+            destination = note_service.submit(self.config, self.state)
         except (OSError, ValueError, KeyError) as exc:
             self._show_status(f"Save failed: {exc}")
             print(f"[cornernote] save failed: {exc}", file=sys.stderr)
             return
+        if destination is None:
+            self._show_status("Nothing to save.")
+            return
         print(f"[cornernote] saved {destination}")
-        self.state.committed()
+        self._quit_pending = False
         self._clear_editor()
         self.force_close()
 
@@ -1183,47 +1138,65 @@ class CornerNote(Gtk.Window):
 
     def _on_delete(self, *_args: Any) -> bool:
         """Hide the persistent overlay instead of terminating the daemon."""
-        self.force_close()
+        self.state.forced_open = False
+        if self._quit_pending:
+            self._quit_pending = False
+            self.state.cancel_discard()
+            self.dialog_box.hide()
+        self.dropdown_open = False
+        self.collapse()
         return True
+
+    def _on_destroy(self, *_args: Any) -> None:
+        """Release frontend timers and host subscriptions with the window."""
+        self._cancel_collapse()
+        self._stop_animation()
+        for attribute in ("theme_refresh_source", "resume_source", "_clock_source"):
+            source = getattr(self, attribute, None)
+            if source is not None:
+                GLib.source_remove(source)
+                setattr(self, attribute, None)
+        if self.sleep_monitor is not None:
+            self.sleep_monitor.close()
+            self.sleep_monitor = None
+        for monitor in self.theme_monitors:
+            monitor.cancel()
+        self.theme_monitors.clear()
+        for display, handler in self.display_handlers:
+            display.disconnect(handler)
+        self.display_handlers.clear()
 
 
 def main() -> int:
     """Start the GTK daemon and run its event loop."""
-    if os.environ.get("XDG_SESSION_TYPE") not in (None, "wayland"):
-        print(
-            "CornerNote requires a Wayland session (gtk-layer-shell).", file=sys.stderr
-        )
+    if GLib.get_prgname() != "cornernote":
+        GLib.set_prgname("cornernote")
+    if GLib.get_application_name() != "CornerNote":
+        GLib.set_application_name("CornerNote")
+    if not Gtk.init_check()[0]:
+        print("[cornernote] No graphical display is available", file=sys.stderr)
         return 1
     try:
-        config = load_config(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
-        window = CornerNote(config)
-        window.watch_suspend_resume()
-        socket_server = start_server(config["socket_path"], window.toggle)
+        with ExitStack() as resources:
+            config_file = Path(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
+            config = load_config(config_file)
+            window = CornerNote(config, config_path=config_file)
+            resources.callback(window.destroy)
+            print(
+                f"[cornernote] desktop backend: {window.desktop.selection.name}: "
+                f"{window.desktop.selection.reason}", file=sys.stderr
+            )
+            window.watch_suspend_resume()
+            socket_server = start_server(
+                config["socket_path"], window.toggle, on_show=window.force_open,
+            )
+            resources.callback(socket_server.close)
+            shutdown_signals = install_shutdown_signals(Gtk.main_quit)
+            resources.callback(shutdown_signals.close)
+            Gtk.main()
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"[cornernote] startup failed: {exc}", file=sys.stderr)
         return 1
-
-    def shutdown(*_args: Any) -> bool:
-        """Release IPC resources and stop GTK on process termination."""
-        if window.system_bus is not None and window.sleep_subscription is not None:
-            window.system_bus.signal_unsubscribe(window.sleep_subscription)
-            window.sleep_subscription = None
-        if window.resume_source is not None:
-            GLib.source_remove(window.resume_source)
-            window.resume_source = None
-        try:
-            socket_server.close()
-            path = Path(config["socket_path"])
-            if path.is_socket():
-                path.unlink()
-        except OSError:
-            pass
-        Gtk.main_quit()
-        return GLib.SOURCE_REMOVE
-
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, shutdown)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, shutdown)
-    Gtk.main()
     return 0
 
 

@@ -13,6 +13,7 @@ import heapq
 import os
 from pathlib import Path
 import stat
+import sys
 from typing import Any
 
 MAX_NOTE_BYTES = 2 * 1024 * 1024
@@ -58,6 +59,24 @@ def list_notes(
         raise error
 
     def candidates():
+        if sys.platform == "win32":
+            # Windows has no fwalk/dir_fd API. Never descend into junctions or
+            # other reparse points; actual reads validate a native file handle.
+            for directory, dirs, files in os.walk(vault, followlinks=False, onerror=walk_error):
+                parent = Path(directory)
+                dirs[:] = sorted(name for name in dirs if not name.startswith(".")
+                                 and not _is_link(parent / name))
+                for name in files:
+                    path = parent / name
+                    if name.startswith(".") or path.suffix.casefold() != ".md":
+                        continue
+                    try:
+                        metadata = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(metadata.st_mode) and not getattr(metadata, "st_file_attributes", 0) & 0x400:
+                        yield SavedNote(path.relative_to(vault), metadata.st_mtime_ns, metadata.st_size)
+            return
         for directory, dirs, files, directory_fd in os.fwalk(
             vault, follow_symlinks=False, onerror=walk_error
         ):
@@ -92,6 +111,14 @@ def list_notes(
     )
 
 
+def _is_link(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
 def read_note(
     config: dict[str, Any],
     note: SavedNote | str | Path,
@@ -117,10 +144,18 @@ def read_note(
     current = vault
     for part in relative.parts:
         current /= part
-        if current.is_symlink():
+        if _is_link(current):
             raise ValueError("History does not open symbolic links")
     if max_bytes < 1:
         raise ValueError("The note size limit must be positive")
+    if sys.platform == "win32":
+        from paths import validate_windows_note_path
+        from windows_files import open_note
+
+        validate_windows_note_path(candidate)
+        with open_note(vault, relative) as stream:
+            data = stream.read(max_bytes + 1)
+        return _decode_note(data, max_bytes)
     # Hold directory descriptors while walking so a directory replaced with a
     # symlink after validation cannot redirect the read outside the vault.
     with ExitStack() as directories:
@@ -140,6 +175,10 @@ def read_note(
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("History only opens regular Markdown files")
             data = stream.read(max_bytes + 1)
+    return _decode_note(data, max_bytes)
+
+
+def _decode_note(data: bytes, max_bytes: int) -> str:
     if len(data) > max_bytes:
         raise ValueError(f"Note is too large to preview (limit: {max_bytes:,} bytes)")
     text = data.decode("utf-8-sig")

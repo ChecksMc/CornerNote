@@ -6,10 +6,13 @@ Keep the release milestones and their order aligned between both documents.
 
 ## v2.0.0 — Qt and cross-desktop foundations
 
-CornerNote currently uses GTK 3 and `gtk-layer-shell` for its KDE Plasma
-Wayland overlay. The Qt port and wider desktop support are related work, but a
-toolkit change alone cannot provide the same overlay behavior on every
-compositor.
+CornerNote currently uses GTK 3 with separate window-management backends for
+layer-shell Wayland, experimental X11 overlays, GNOME normal windows on
+Wayland/X11, and experimental Windows normal windows.
+The Qt port and wider desktop support are related work, but a toolkit change
+alone cannot provide the same overlay behavior on every compositor. GNOME is
+a priority target through its normal-window workflow; Windows now has an
+experimental host integration alongside Linux desktops and window managers.
 
 - Port the current KDE interface to Qt while preserving the quick-note
   workflow, keyboard controls, settings, themes, and Obsidian file behavior.
@@ -25,6 +28,85 @@ compositor.
   overlay. Describe which behaviors the fallback supports.
 - Preserve existing configuration values and migrate settings safely when
   defaults or platform-specific options change.
+
+### First portability increment — implemented, verification in progress
+
+- Extracted GTK window management into layer-shell, X11, and normal-window
+  backends, with toolkit-independent session policy, capability selection,
+  and placement geometry available for the future Qt interface.
+- Preserved the existing Plasma overlay and configuration values. Backend
+  selection probes the actual GDK display and layer-shell availability rather
+  than requiring a KDE desktop name.
+- Added an experimental X11 edge overlay using window-manager hints for
+  placement and stacking. Floating rules and an outer desktop edge may be
+  needed, depending on the WM and monitor layout.
+- Added a normal Wayland window when layer-shell is unavailable. It starts
+  hidden and uses the existing toggle command to show or hide the draft;
+  hover, edge placement, monitor selection, and stacking are unavailable.
+  Disabled settings retain their existing values.
+- Broadened installation to X11 and Wayland sessions, made
+  gtk-layer-shell optional, and added startup selection for graphical-session
+  services, XDG autostart, and standalone WM startup instructions.
+- Published the [implementation and verification matrix](README.md#desktop-compatibility).
+  Automated coverage uses pure policy tests, fake window APIs, and isolated
+  GTK displays. Other real desktops and WMs still require verification; this
+  increment does not claim universal desktop compatibility.
+
+### Second modularization increment — implemented
+
+- Separated configuration persistence, palette data/readers, and GTK CSS.
+  Injected path policy now exposes the existing Linux defaults through
+  `PathProvider` and `LinuxPaths`; synthetic providers test the boundary
+  independently of Linux-specific expansion.
+- Extracted shared draft submission so frontends reuse the existing writers
+  and clear drafts only after a successful write.
+- Defined window and lifecycle interfaces, including backend-owned focus and
+  subscriptions with explicit cleanup. Display capability selection is
+  separate from desktop identification and host behavior.
+- Separated command dispatch and the server interface from Unix socket
+  transport and GLib watches. Moved logind and Unix signal handling into a
+  Linux lifecycle adapter. The GTK entry point assembles these integrations.
+- Added a [contributor architecture guide](CONTRIBUTING.md#architecture-and-new-hosts)
+  for supplying future frontend, window, path, transport, and lifecycle
+  adapters. The GNOME and Windows integrations below now use these boundaries.
+
+### GNOME and Windows increment — implemented, verification in progress
+
+- Added a dedicated GNOME managed window on Wayland and X11, with decorations,
+  normal desktop placement, and draft-preserving close/hide. Overlay controls
+  are disabled with their values retained. Linux installation accepts GNOME
+  and skips the optional layer-shell dependency there.
+- Added `show` and start-or-show `launch` commands. App-menu and Start-menu
+  launchers open the existing note or start the daemon first. Repeated launch
+  keeps a visible note open; `toggle` retains its existing behavior.
+- Added a managed-window **Quit** action with draft confirmation, separate
+  from titlebar close/hide.
+- Added an experimental GTK Win32 backend, Windows application-data paths,
+  authenticated local command transport, GTK-thread dispatch, and per-user
+  MSYS2 UCRT64 PowerShell installation/removal. Optional startup remains
+  explicit. Installation preserves existing settings and running drafts.
+- Documented GNOME shortcut setup and Windows runtime/install steps. User
+  feedback confirms GNOME behaves as expected; its version and session type
+  were not specified. Fedora Wayland Sway and Niri were confirmed using the
+  same existing installation.
+- Windows manual testing is pending. The reported native CI failures have
+  source fixes and need a native rerun. X11 overlays, Hyprland, and other
+  untested combinations remain unverified; automated checks do not establish
+  native desktop behavior.
+- Added an independent **Start at login / Apply startup** control and
+  `corner-note autostart status|enable|disable`. Installed service, XDG entry,
+  or Windows Startup changes preserve the running daemon and save preferences
+  for reinstalls. Linux `--no-autostart`/`--autostart` and Windows
+  `-NoAutostart`/`-Autostart` provide explicit installer choices.
+
+### Experimental v2.0.0rc1 checkpoint — planned
+
+- Resolve the Windows failures and record Windows test results before
+  preparing the planned experimental release candidate.
+- Keep the candidate's GTK implementation explicit. The Qt interface port is
+  still open; this checkpoint does not complete that part of the v2.0.0 goal.
+- After the candidate, prioritize local draft autosave and recovery from the
+  v2.1.0 milestone. Preserve explicit Submit behavior for vault writes.
 
 ## v2.1.0 — Draft tabs and recovery
 

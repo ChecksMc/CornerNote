@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a clean source archive without repository, cache, docs, or local config."""
+"""Create a clean source archive without repository, caches, media, or local config."""
 
 from __future__ import annotations
 
@@ -13,12 +13,16 @@ OUTPUT = ROOT / "CornerNote.zip"
 # deliberately left out; the README links to it on the project page.
 INCLUDE = (
     "README.md",
+    "CONTRIBUTING.md",
+    "roadmap.md",
     "LICENSE",
     "config.example.json",
     "corner-note",
     "cornernote.desktop",
     "install.sh",
     "uninstall.sh",
+    "install-windows.ps1",
+    "uninstall-windows.ps1",
     "src",
     "packaging",
 )

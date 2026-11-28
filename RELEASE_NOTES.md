@@ -1,3 +1,93 @@
+# Unreleased
+
+Target checkpoint: experimental **v2.0.0rc1** after Windows fixes and testing.
+The candidate is planned, with GTK 3 still in use and the Qt port open. Draft
+autosave/recovery is the next planned priority after that checkpoint.
+
+## Verification
+
+- User-confirmed Fedora Wayland operation on Sway and Niri with the same
+  existing installation.
+- GNOME was reported to behave as expected; session type and version were
+  not specified.
+- Windows manual testing is pending. The reported native CI failures have
+  source fixes and need a native rerun; X11 overlays, Hyprland, and other
+  untested targets remain unverified.
+
+## Added
+
+- The first v2.0.0 portability increment separates GTK window management from
+  session policy and placement. The existing Plasma Wayland overlay remains
+  available, and other Linux desktops select a backend from actual display
+  and layer-shell capabilities.
+- An experimental X11 edge overlay with monitor placement and window-manager
+  stacking hints. Tiling WMs may need a floating rule; use an outer desktop
+  edge to avoid exposing the hidden portion on an adjacent monitor.
+- A normal-window Wayland fallback when layer-shell or its binding is absent.
+  It starts hidden and opens/closes with `corner-note toggle`; hiding retains
+  the draft. Unsupported overlay settings are disabled with saved values
+  preserved.
+- A README compatibility matrix that distinguishes the existing Plasma
+  integration from new, unverified desktop targets. Automated policy,
+  fake-window, isolated GTK, and installer tests cover the new paths.
+- Shared configuration and palette modules, an injectable path interface with
+  existing Linux behavior, and a toolkit-independent draft submission service.
+- Window/lifecycle contracts and separate command protocol, Unix transport,
+  GLib watch, and Linux logind/signal adapters. Platform details stay outside
+  the shared note workflow.
+- GNOME normal-window integration on Wayland and X11, with decorations,
+  draft-preserving close/hide, and retained settings for unavailable overlay
+  controls. The installer accepts GNOME and skips layer-shell there.
+- `corner-note show` presents an existing note. `corner-note launch` starts
+  the daemon if needed and then shows it; app-menu launchers use this command
+  so opening an already-visible note keeps it open.
+- A managed-window **Quit** action with inline confirmation for nonempty
+  drafts. Cancelling preserves the draft; titlebar close still hides.
+- Experimental Windows integration: GTK Win32 normal window, Windows user
+  paths, authenticated loopback command transport, GTK-thread dispatch, and
+  per-user PowerShell setup for MSYS2 UCRT64 with optional Startup.
+- **Start at login** with a separate **Apply startup** action and
+  `corner-note autostart status|enable|disable`. Changes update installed
+  startup entries and save a preference without stopping the current daemon.
+  Reinstallations respect the preference; Linux provides
+  `--no-autostart`/`--autostart`, and Windows provides
+  `-NoAutostart`/`-Autostart`. Manually configured WM startup commands remain
+  under the user's control.
+
+## Changed
+
+- Windows History uses native file-handle validation instead of Unix-only
+  directory descriptors. Windows device names and alternate file streams are
+  rejected before saving, preserving the draft on invalid destinations.
+- Installation accepts X11 and Wayland sessions, makes
+  gtk-layer-shell optional, and uses a graphical-session service only when
+  the user manager has the current display environment. XDG autostart and
+  manual WM startup instructions cover other sessions.
+- Global shortcut instructions use `launch` to start/show or `toggle` to
+  change a running daemon's visibility through the desktop or WM's own
+  configuration. No global keybindings are installed.
+
+## Fixed
+
+- Windows path expansion no longer resolves a home/runtime directory for
+  unrelated variables. Atomic-save tests compare file identity rather than
+  alternate path spellings from MSYS2.
+- Windows local IPC holds a lifetime ownership lock. Abandoned endpoints can
+  be reclaimed even when Windows reports a connection timeout; a live daemon
+  or an uncertain legacy endpoint is left intact.
+
+## Limitations
+
+- The interface still uses GTK 3. The Qt port and verification on additional
+  real desktops and WMs remain open v2.0.0 work.
+- Windows remains experimental and requires an existing MSYS2 UCRT64 runtime;
+  its native CI and manual verification remain open.
+- Normal windows have no hover tab or slide animation; the desktop
+  controls placement, output selection, and stacking. X11 hints can be
+  overridden by the WM.
+- Windows power-event notifications are not implemented; its managed window
+  does not need layer-surface recreation.
+
 # v1.1.0 - 19-11-2026
 
 ## Fixed

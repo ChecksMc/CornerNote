@@ -8,7 +8,9 @@ import time
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, Mock, patch
+
+from gtk_backend import fake_layer_shell
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -34,20 +36,23 @@ class GtkUiTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         # Broadway exercises GTK's actual size negotiation without requiring a
         # layer-shell compositor or touching the running CornerNote instance.
-        layer = patch.multiple(self.app.LayerShell, **dict.fromkeys((
+        self.layer_shell = fake_layer_shell()
+        layer = patch.multiple(self.layer_shell, **dict.fromkeys((
             "init_for_window", "set_namespace", "set_layer", "set_monitor",
             "set_anchor", "set_margin", "set_exclusive_zone",
             "set_keyboard_interactivity"), DEFAULT))
         self.layer_mocks = layer.start()
         self.addCleanup(layer.stop)
+        from desktop import LayerShellBackend
+        factory = patch.object(self.app, "create_backend", side_effect=lambda window, config:
+                               LayerShellBackend(window, config, self.layer_shell))
+        factory.start()
+        self.addCleanup(factory.stop)
         self.window = None
         self.addCleanup(self.close_window)
 
     def close_window(self):
         if self.window is not None:
-            self.app.GLib.source_remove(self.window._clock_source)
-            for monitor in self.window.theme_monitors:
-                monitor.cancel()
             self.window.destroy()
             self.settle()
 
@@ -58,19 +63,22 @@ class GtkUiTests(unittest.TestCase):
                 self.app.Gtk.main_iteration_do(False)
             time.sleep(0.005)
 
-    def make_window(self, **settings):
+    def make_window(self, *, backend_factory=None, config_path=None, autostart_manager=None, **settings):
         config = dict(self.style.DEFAULTS,
                       default_vault_path=self.temp.name,
                       theme_source="fallback")
         config.update(settings)
-        self.window = self.app.CornerNote(config)
+        self.window = self.app.CornerNote(
+            config, backend_factory=backend_factory, config_path=config_path,
+            autostart_manager=autostart_manager,
+        )
         self.settle()
         return self.window
 
     def test_layer_surface_reserves_no_space_and_starts_below_panels(self):
         self.make_window()
         self.layer_mocks["set_layer"].assert_called_once_with(
-            self.window, self.app.LayerShell.Layer.BOTTOM
+            self.window, self.layer_shell.Layer.BOTTOM
         )
         self.layer_mocks["set_exclusive_zone"].assert_called_once_with(
             self.window, 0
@@ -78,7 +86,7 @@ class GtkUiTests(unittest.TestCase):
 
     def test_auto_stacking_raises_above_panels_only_while_open(self):
         window = self.make_window(layer="auto")
-        layers = self.app.LayerShell.Layer
+        layers = self.layer_shell.Layer
         set_layer = self.layer_mocks["set_layer"]
         # Finish animations immediately; margins are not under test here.
         with patch.object(window, "_animate_to",
@@ -92,7 +100,7 @@ class GtkUiTests(unittest.TestCase):
             set_layer.assert_called_once_with(window, layers.BOTTOM)
 
     def test_fixed_stacking_modes_do_not_change_on_expand(self):
-        layers = self.app.LayerShell.Layer
+        layers = self.layer_shell.Layer
         for mode, layer in (("overlay", layers.OVERLAY), ("bottom", layers.BOTTOM)):
             with self.subTest(layer=mode):
                 window = self.make_window(layer=mode)
@@ -113,6 +121,241 @@ class GtkUiTests(unittest.TestCase):
         while not predicate() and time.monotonic() < deadline:
             self.settle()
         self.assertTrue(predicate(), "GTK background operation did not complete")
+
+    def test_managed_fallback_toggles_and_closes_without_losing_draft(self):
+        from desktop import WindowBackend
+        window = self.make_window(backend_factory=WindowBackend)
+        self.assertFalse(window.get_visible())
+        self.assertTrue(window.get_decorated())
+        window.title_entry.set_text("Keep this title")
+        window.content_buffer.set_text("Keep **this draft**")
+        draft = replace(window.state.draft)
+        window.toggle()
+        self.settle()
+        self.assertTrue(window.get_visible())
+        window._on_leave(window, SimpleNamespace(detail=self.app.Gdk.NotifyType.NONLINEAR))
+        window._schedule_collapse()
+        self.assertIsNone(window.collapse_source)
+        self.assertIsNone(window.animation_source)
+        self.assertTrue(window.get_visible())
+        window.pointer_inside = True
+        window.toggle()
+        self.assertFalse(window.get_visible())
+        window.toggle()
+        self.assertTrue(window._on_delete())
+        self.assertFalse(window.get_visible())
+        self.assertFalse(window.state.forced_open)
+        self.assertEqual(window.state.draft, draft)
+
+    def test_gnome_and_windows_windows_show_repeatedly_without_hiding_draft(self):
+        from desktop import GnomeBackend, WindowsBackend
+        for factory in (GnomeBackend, WindowsBackend):
+            with self.subTest(backend=factory.__name__):
+                window = self.make_window(backend_factory=factory)
+                window.title_entry.set_text("Managed desktop draft")
+                self.assertTrue(window.get_decorated())
+                window.force_open()
+                window.force_open()
+                self.assertTrue(window.get_visible())
+                self.assertTrue(window.state.forced_open)
+                window._on_delete()
+                self.assertFalse(window.get_visible())
+                self.assertEqual(window.state.draft.title, "Managed desktop draft")
+                self.close_window()
+                self.window = None
+
+    def test_managed_quit_preserves_draft_until_discard_is_confirmed(self):
+        from desktop import GnomeBackend
+        window = self.make_window(backend_factory=GnomeBackend)
+        window.title_entry.set_text("Keep this until confirmed")
+        draft = replace(window.state.draft)
+        with patch.object(self.app.Gtk, "main_quit") as quit_app:
+            window._request_quit()
+            self.assertTrue(window.get_visible())
+            self.assertIn("and quit", window.discard_prompt_label.get_text())
+            quit_app.assert_not_called()
+            window._resolve_discard(False)
+            self.assertEqual(window.state.draft, draft)
+            quit_app.assert_not_called()
+            window._request_quit()
+            window._on_delete()
+            self.assertFalse(window._quit_pending)
+            self.assertEqual(window.state.draft, draft)
+            quit_app.assert_not_called()
+            window._request_quit()
+            window._resolve_discard(True)
+            quit_app.assert_called_once_with()
+            self.assertFalse(window.state.draft.has_content())
+
+    def test_empty_managed_window_quits_without_discard_prompt(self):
+        from desktop import WindowsBackend
+        window = self.make_window(backend_factory=WindowsBackend)
+        with patch.object(self.app.Gtk, "main_quit") as quit_app:
+            window._request_quit()
+            quit_app.assert_called_once_with()
+        self.assertFalse(window.dialog_box.get_visible())
+
+    def test_managed_fallback_preserves_visibility_across_resume(self):
+        from desktop import WindowBackend
+        window = self.make_window(backend_factory=WindowBackend)
+        window.title_entry.set_text("Survive sleep")
+        for visible in (False, True, False):
+            if visible:
+                window.force_open()
+            else:
+                window.force_close()
+            window._on_sleep_changed(True)
+            window._restore_after_resume()
+            self.assertEqual(window.get_visible(), visible)
+            self.assertEqual(window.state.draft.title, "Survive sleep")
+
+    def test_managed_settings_preserve_unavailable_overlay_preferences(self):
+        from desktop import WindowBackend
+        window = self.make_window(
+            backend_factory=WindowBackend, monitor="primary", layer="overlay",
+            offset_y=-999, offset_x=123, idle_fraction=0.037,
+        )
+        window._show_settings()
+        page = window.settings_page
+        for key in ("monitor", "position_horizontal", "position_vertical", "offset_x",
+                    "offset_y", "layer", "idle_percent", "anim_ms", "collapse_delay_ms"):
+            self.assertFalse(page.fields[key].get_sensitive(), key)
+        self.assertTrue(page.fields["width"].get_sensitive())
+        updated = page.read_config(window.config)
+        for key in page.unavailable_settings:
+            self.assertEqual(updated[key], window.config[key], key)
+
+    def test_x11_frontend_animates_and_preserves_draft(self):
+        from desktop import X11Backend
+        window = self.make_window(backend_factory=X11Backend, layer="auto", anim_ms=1)
+        window.title_entry.set_text("X11 draft")
+        with patch.object(window, "move") as move, \
+                patch.object(window, "set_keep_above") as above, \
+                patch.object(window, "set_keep_below") as below:
+            window.force_open()
+            self.wait_for(lambda: window.animation_source is None)
+            move.assert_called_with(window.desktop.x, window.desktop.open_position)
+            above.assert_called_with(True)
+            below.assert_called_with(False)
+            window.pointer_inside = False
+            window.force_close()
+            self.wait_for(lambda: window.animation_source is None)
+            move.assert_called_with(window.desktop.x, window.desktop.idle_position)
+            above.assert_called_with(False)
+            below.assert_called_with(True)
+        self.assertEqual(window.state.draft.title, "X11 draft")
+
+    def test_editor_accepts_an_injected_host_with_an_unknown_backend_name(self):
+        from desktop import WindowBackend
+        from desktop_contract import BackendSelection, Capabilities
+
+        class FutureHost(WindowBackend):
+            def __init__(self, window, config):
+                super().__init__(window, config)
+                self.selection = BackendSelection(
+                    "future-native-host", Capabilities(False, False, False, False),
+                    "Window management supplied by another host integration.",
+                )
+
+        window = self.make_window(backend_factory=FutureHost)
+        window.title_entry.set_text("Portable draft")
+        with patch.object(window.desktop, "focus_on_expand") as focus:
+            window.toggle()
+            focus.assert_called_once_with()
+        self.assertTrue(window.get_visible())
+        window.toggle()
+        self.assertFalse(window.get_visible())
+        self.assertEqual(window.state.draft.title, "Portable draft")
+
+    def test_window_owns_sleep_subscription_and_releases_it_on_destroy(self):
+        window = self.make_window()
+        first, second = Mock(), Mock()
+        factory = Mock(side_effect=[first, second])
+        window.watch_suspend_resume(factory)
+        window.watch_suspend_resume(factory)
+        first.close.assert_called_once_with()
+        second.close.assert_not_called()
+        factory.assert_called_with(window._on_sleep_changed)
+        window.destroy()
+        self.window = None
+        second.close.assert_called_once_with()
+        self.assertIsNone(window.sleep_monitor)
+        self.assertIsNone(window._clock_source)
+        self.assertEqual(window.theme_monitors, [])
+        self.assertEqual(window.display_handlers, [])
+
+    def test_injected_config_destination_is_used_when_saving_settings(self):
+        destination = Path(self.temp.name) / "another-host" / "settings.json"
+        window = self.make_window(config_path=destination)
+        window._show_settings()
+        self.assertTrue(window._save_settings())
+        self.assertEqual(window.config_path, destination)
+        self.assertTrue(destination.is_file())
+        self.assertFalse((Path(self.temp.name) / "config.json").exists())
+
+    def test_startup_changes_apply_without_touching_the_current_draft(self):
+        manager = Mock()
+        manager.get_status.return_value = SimpleNamespace(enabled=True, available=True, detail="Start at login is enabled.")
+        manager.set_enabled.return_value = SimpleNamespace(enabled=False, available=True, detail="Start at login is disabled.")
+        window = self.make_window(autostart_manager=manager)
+        window.title_entry.set_text("Keep running")
+        window.content_buffer.set_text("Do not discard this draft")
+        draft = replace(window.state.draft)
+        window.force_open()
+        window._show_settings()
+        manager.get_status.assert_not_called()
+        window.settings_page.startup_expander.set_expanded(True)
+        panel = window.settings_page.startup_panel
+        self.wait_for(lambda: not panel.busy)
+        self.assertTrue(panel.enabled.get_active())
+        panel.enabled.set_active(False)
+        panel.apply_button.clicked()
+        self.wait_for(lambda: not panel.busy)
+        manager.set_enabled.assert_called_once_with(False)
+        self.assertIs(window.config["autostart"], False)
+        self.assertIs(self.style.load_config(window.config_path)["autostart"], False)
+        self.assertEqual(window.state.draft, draft)
+        self.assertTrue(window.get_visible())
+
+    def test_failed_startup_change_does_not_save_a_false_preference(self):
+        manager = Mock()
+        manager.get_status.return_value = SimpleNamespace(enabled=True, available=True, detail="Enabled")
+        manager.set_enabled.side_effect = RuntimeError("Startup permission denied")
+        window = self.make_window(autostart_manager=manager)
+        panel = window.settings_page.startup_panel
+        panel.refresh()
+        self.wait_for(lambda: not panel.busy)
+        panel.enabled.set_active(False)
+        panel.apply()
+        self.wait_for(lambda: not panel.busy)
+        self.assertIn("permission denied", panel.status.get_text())
+        self.assertTrue(panel.enabled.get_active())
+        self.assertIsNone(window.config["autostart"])
+        self.assertFalse(window.config_path.exists())
+
+    def test_daemon_releases_resources_on_loop_exit_and_partial_startup(self):
+        # Exercise the composition root without opening a daemon or its socket.
+        for fail_signals in (False, True):
+            with self.subTest(fail_signals=fail_signals):
+                calls = Mock()
+                window, server, signals = calls.window, calls.server, calls.signals
+                with patch.object(self.app, "load_config", return_value={"socket_path": "test"}), \
+                        patch.object(self.app, "CornerNote", return_value=window), \
+                        patch.object(self.app, "start_server", return_value=server), \
+                        patch.object(self.app, "install_shutdown_signals", return_value=signals,
+                                     side_effect=OSError("signal setup") if fail_signals else None), \
+                        patch.object(self.app.Gtk, "main") as main_loop:
+                    self.assertEqual(self.app.main(), 1 if fail_signals else 0)
+                window.destroy.assert_called_once_with()
+                server.close.assert_called_once_with()
+                if fail_signals:
+                    signals.close.assert_not_called()
+                    main_loop.assert_not_called()
+                else:
+                    signals.close.assert_called_once_with()
+                    main_loop.assert_called_once_with()
+                    self.assertLess(calls.mock_calls.index(unittest.mock.call.signals.close()),
+                                    calls.mock_calls.index(unittest.mock.call.server.close()))
 
     def test_configured_size_is_independent_of_font_and_page(self):
         for size, width, height in ((8, 380, 340), (28, 380, 340), (28, 240, 180)):
@@ -320,7 +563,7 @@ class GtkUiTests(unittest.TestCase):
         window.title_entry.set_text("Keep this draft")
         window.content_buffer.set_text("**Keep this formatting**")
         window._toggle_preview()
-        with patch.object(self.app, "write_note", side_effect=OSError("Disk unavailable")):
+        with patch.object(self.app.note_service, "write_note", side_effect=OSError("Disk unavailable")):
             window.commit_note()
         self.assertEqual(window.state.draft.content, "**Keep this formatting**")
         self.assertEqual(window.body_stack.get_visible_child_name(), "preview")

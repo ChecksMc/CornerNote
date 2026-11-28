@@ -10,6 +10,8 @@ import unittest
 from dataclasses import replace
 from unittest.mock import DEFAULT, patch
 
+from gtk_backend import fake_layer_shell
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 
@@ -34,20 +36,23 @@ class GtkUpdateTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         # Broadway exercises GTK's actual size negotiation without requiring a
         # layer-shell compositor or touching the running CornerNote instance.
-        layer = patch.multiple(self.app.LayerShell, **dict.fromkeys((
+        layer_shell = fake_layer_shell()
+        layer = patch.multiple(layer_shell, **dict.fromkeys((
             "init_for_window", "set_namespace", "set_layer", "set_monitor",
             "set_anchor", "set_margin", "set_exclusive_zone",
             "set_keyboard_interactivity"), DEFAULT))
         layer.start()
         self.addCleanup(layer.stop)
+        from desktop import LayerShellBackend
+        factory = patch.object(self.app, "create_backend", side_effect=lambda window, config:
+                               LayerShellBackend(window, config, layer_shell))
+        factory.start()
+        self.addCleanup(factory.stop)
         self.window = None
         self.addCleanup(self.close_window)
 
     def close_window(self):
         if self.window is not None:
-            self.app.GLib.source_remove(self.window._clock_source)
-            for monitor in self.window.theme_monitors:
-                monitor.cancel()
             self.window.destroy()
             self.settle()
 

@@ -8,9 +8,11 @@ from typing import Any, Callable
 
 from gi.repository import Gdk, Gtk, Pango
 
-from style import Config
+from config import Config
+from desktop_policy import BackendSelection
 from style_editor import StyleEditor
 from update_view import UpdatePanel
+from autostart_view import AutostartPanel
 
 
 class SettingsPage(Gtk.Box):
@@ -25,10 +27,14 @@ class SettingsPage(Gtk.Box):
         on_status: Callable[[str], None],
         on_popup: Callable[[Any, Any], None],
         on_chooser_changed: Callable[[bool], None],
+        *,
+        on_autostart_change: Callable[[bool], None],
+        autostart_manager: Any = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.get_style_context().add_class("cn-settings")
         self.fields: dict[str, Any] = {}
+        self.unavailable_settings: set[str] = set()
         self.on_chooser_changed = on_chooser_changed
 
         heading_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -36,6 +42,10 @@ class SettingsPage(Gtk.Box):
         heading.get_style_context().add_class("cn-day")
         heading_row.pack_start(heading, True, True, 2)
         self.pack_start(heading_row, False, False, 2)
+        self.desktop_status = Gtk.Label(xalign=0)
+        self.desktop_status.set_line_wrap(True)
+        self.desktop_status.set_max_width_chars(35)
+        self.pack_start(self.desktop_status, False, False, 2)
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_propagate_natural_width(False)
@@ -129,6 +139,15 @@ class SettingsPage(Gtk.Box):
         self.appearance_expander.add(self.style_editor)
         self.content.pack_start(self.appearance_expander, False, False, 0)
 
+        self.startup_expander = Gtk.Expander(label="Startup")
+        self.startup_panel = AutostartPanel(on_autostart_change, autostart_manager)
+        self.startup_expander.add(self.startup_panel)
+        self.startup_expander.connect(
+            "notify::expanded",
+            lambda expander, _property: self.startup_panel.refresh() if expander.get_expanded() else None,
+        )
+        self.content.pack_start(self.startup_expander, False, False, 0)
+
         updates = Gtk.Expander(label="Updates")
         self.update_panel = UpdatePanel(on_status)
         updates.add(self.update_panel)
@@ -186,6 +205,35 @@ class SettingsPage(Gtk.Box):
         widget.set_numeric(True)
         self._add_row(grid, row, label, key, widget)
 
+    def set_desktop(self, selection: BackendSelection) -> None:
+        """Explain unavailable controls without discarding their saved values."""
+        capabilities = selection.capabilities
+        self.desktop_status.set_text(selection.reason)
+        for key in ("position_horizontal", "position_vertical", "offset_x", "offset_y"):
+            self.fields[key].set_sensitive(capabilities.absolute_position)
+        self.fields["monitor"].set_sensitive(capabilities.monitor_selection)
+        self.fields["layer"].set_sensitive(capabilities.stacking)
+        for key in ("idle_percent", "anim_ms", "collapse_delay_ms"):
+            self.fields[key].set_sensitive(capabilities.edge_overlay)
+        if not capabilities.edge_overlay:
+            self.unavailable_settings = {
+                "monitor", "position_horizontal", "position_vertical", "offset_x",
+                "offset_y", "layer", "idle_fraction", "anim_ms", "collapse_delay_ms",
+            }
+        if selection.name == "x11":
+            combo = self.fields["layer"]
+            combo.remove_all()
+            for value, label in (
+                ("bottom", "Below windows (WM hint)"),
+                ("auto", "Above while open (WM hint)"),
+                ("overlay", "Always above (WM hint)"),
+            ):
+                combo.append(value, label)
+            combo.set_tooltip_text(
+                "Stacking and panel ordering depend on your window manager. "
+                "Tiling window managers may need a floating rule for CornerNote."
+            )
+
     def set_config(self, config: Config, monitor_index: int) -> None:
         """Populate controls from the active configuration when opening settings."""
         self.style_editor.set_config(config)
@@ -242,6 +290,8 @@ class SettingsPage(Gtk.Box):
         updated["layer"] = fields["layer"].get_active_id() or "bottom"
         updated["auto_update"] = self.update_panel.auto_install.get_active()
         updated["monitor"] = fields["monitor"].get_active_id() or "primary"
+        for key in self.unavailable_settings:
+            updated[key] = config[key]
         return updated
 
     def set_width(self, width: int) -> None:

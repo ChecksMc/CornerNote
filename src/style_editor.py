@@ -10,13 +10,9 @@ import gi
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, Gtk, PangoCairo
 
-from style import (
-    Config,
-    builtin_palette,
-    build_preview_css,
-    get_palette,
-    palette_options,
-)
+from config import Config
+from palette import builtin_palette, get_palette, palette_options
+from style import build_preview_css
 
 COLOR_FIELDS: tuple[tuple[str, str], ...] = (
     ("background", "Paper"),
