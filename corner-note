@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from ipc import send_command
+from runtime import send_command, startup_instructions
+from launcher import launch
 from config import CONFIG_PATH, load_config
 from updater import UpdateError, check_for_updates, install_update
 
@@ -15,10 +16,10 @@ from updater import UpdateError, check_for_updates, install_update
 def main() -> int:
     """Run updates independently of the daemon, or send its toggle command."""
     parser = argparse.ArgumentParser(prog="corner-note", description="Control and update CornerNote")
-    parser.add_argument("command", nargs="?", choices=("toggle", "check-update", "update"),
+    parser.add_argument("command", nargs="?", choices=("toggle", "show", "launch", "check-update", "update"),
                         default="toggle")
     args = parser.parse_args()
-    if args.command != "toggle":
+    if args.command in ("check-update", "update"):
         try:
             info = check_for_updates()
             if not info.available:
@@ -36,10 +37,14 @@ def main() -> int:
             return 1
         return 0
     try:
-        config = load_config(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
-        send_command(config["socket_path"], args.command)
+        config_file = Path(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
+        config = load_config(config_file)
+        if args.command == "launch":
+            launch(config, config_file)
+        else:
+            send_command(config["socket_path"], args.command)
     except (OSError, RuntimeError, ValueError) as exc:
-        print(f"corner-note: {exc}\nStart the daemon with: systemctl --user start cornernote",
+        print(f"corner-note: {exc}\n{startup_instructions()}",
               file=sys.stderr)
         return 1
     return 0

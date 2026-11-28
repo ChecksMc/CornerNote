@@ -2,9 +2,9 @@
 Type=Application
 Name=CornerNote
 Comment=Quick notes for your Markdown vault
-Exec=corner-note toggle
+Exec=corner-note launch
 Icon=accessories-text-editor
 Terminal=false
 Categories=Utility;TextEditor;
 NoDisplay=false
-X-KDE-StartupNotify=false
+StartupNotify=false

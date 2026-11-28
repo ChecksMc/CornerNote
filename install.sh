@@ -13,8 +13,11 @@ echo "CornerNote source: ${PROJECT_DIR}"
 # runs its own desktop. See BuddiesOfBudgie/budgie-desktop issue 747.
 session_is_gnome() {
   local desktop_value desktop_name
+  local current_desktop="${1-${XDG_CURRENT_DESKTOP:-}}"
+  local session_desktop="${2-${XDG_SESSION_DESKTOP:-}}"
+  local desktop_session="${3-${DESKTOP_SESSION:-}}"
   local -a desktop_names
-  desktop_value="${XDG_CURRENT_DESKTOP:-}"
+  desktop_value="${current_desktop}"
   desktop_value="${desktop_value,,}"
   desktop_value="${desktop_value//:/ }"
   desktop_value="${desktop_value//;/ }"
@@ -25,7 +28,7 @@ session_is_gnome() {
   done
   # Desktop names are identifiers, not arbitrary substrings: ubuntu:GNOME and
   # gnome-classic are GNOME; Cinnamon is a separate desktop.
-  for desktop_value in "${XDG_CURRENT_DESKTOP:-}" "${XDG_SESSION_DESKTOP:-}" "${DESKTOP_SESSION:-}"; do
+  for desktop_value in "${current_desktop}" "${session_desktop}" "${desktop_session}"; do
     desktop_value="${desktop_value,,}"
     desktop_value="${desktop_value//:/ }"
     desktop_value="${desktop_value//;/ }"
@@ -37,10 +40,10 @@ session_is_gnome() {
   done
   return 1
 }
+GNOME_SESSION=0
 if session_is_gnome; then
-  echo "GNOME sessions are outside CornerNote's supported desktop scope." >&2
-  echo "Use a non-GNOME X11 or Wayland desktop or window manager." >&2
-  exit 1
+  GNOME_SESSION=1
+  echo "GNOME uses a normal CornerNote window; toggle or close it to hide and keep your draft."
 fi
 
 SESSION_TYPE="${XDG_SESSION_TYPE:-}"
@@ -52,7 +55,7 @@ if [[ -z "${SESSION_TYPE}" ]]; then
   fi
 fi
 if [[ "${SESSION_TYPE}" != wayland && "${SESSION_TYPE}" != x11 ]]; then
-  echo "Run the installer from a non-GNOME X11 or Wayland graphical session." >&2
+  echo "Run the installer from an X11 or Wayland graphical session." >&2
   exit 1
 fi
 
@@ -120,7 +123,7 @@ install_layer_shell() {
   fi
 }
 
-if [[ "${SESSION_TYPE}" == wayland ]] && ! layer_shell_available; then
+if [[ "${SESSION_TYPE}" == wayland && "${GNOME_SESSION}" == 0 ]] && ! layer_shell_available; then
   echo "Installing optional gtk-layer-shell support for Wayland overlays."
   if ! install_layer_shell; then
     echo "Optional gtk-layer-shell installation unavailable; continuing with the normal-window fallback." >&2
@@ -152,7 +155,7 @@ chmod 0755 "${BIN_DIR}/cornernote-daemon"
 # Quote the launcher so desktop entries work when the path contains spaces.
 while IFS= read -r line; do
   if [[ "${line}" == Exec=* ]]; then
-    printf 'Exec="%s" toggle\n' "${BIN_DIR}/corner-note"
+    printf 'Exec="%s" launch\n' "${BIN_DIR}/corner-note"
   else
     printf '%s\n' "${line}"
   fi
@@ -163,6 +166,7 @@ done < "${PROJECT_DIR}/cornernote.desktop" > "${APP_DIR}/cornernote.desktop"
 # autostart and provide an explicit WM-startup command below.
 systemd_session_available() {
   local manager_environment display_entry
+  local manager_current="" manager_session="" manager_desktop="" environment_entry
   command -v systemctl >/dev/null 2>&1 || return 1
   manager_environment="$(systemctl --user show-environment 2>/dev/null)" || return 1
   systemctl --user is-active --quiet graphical-session.target || return 1
@@ -178,6 +182,18 @@ systemd_session_available() {
   # with the right DISPLAY but missing/different XAUTHORITY cannot open it.
   if [[ "${SESSION_TYPE}" == x11 && -n "${XAUTHORITY:-}" ]]; then
     [[ $'\n'"${manager_environment}"$'\n' == *$'\n'"XAUTHORITY=${XAUTHORITY}"$'\n'* ]] || return 1
+  fi
+  # GNOME selects a managed window on X11 too. If the user manager lost its
+  # desktop identifiers, autostart must inherit them directly from the session.
+  if [[ "${GNOME_SESSION}" == 1 ]]; then
+    while IFS= read -r environment_entry; do
+      case "${environment_entry}" in
+        XDG_CURRENT_DESKTOP=*) manager_current="${environment_entry#*=}" ;;
+        XDG_SESSION_DESKTOP=*) manager_session="${environment_entry#*=}" ;;
+        DESKTOP_SESSION=*) manager_desktop="${environment_entry#*=}" ;;
+      esac
+    done <<< "${manager_environment}"
+    session_is_gnome "${manager_current}" "${manager_session}" "${manager_desktop}" || return 1
   fi
   return 0
 }

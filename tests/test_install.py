@@ -98,6 +98,8 @@ esac
         self.assertTrue((self.home / ".local/bin/corner-note").is_symlink())
         self.assertIn('Exec="' + str(self.home),
                       (self.home / "data/applications/cornernote.desktop").read_text())
+        self.assertIn('" launch\n',
+                      (self.home / "data/applications/cornernote.desktop").read_text())
         for action in ("start", "restart", "stop", "disable --now"):
             self.assertNotIn("systemctl --user " + action + " ", self.commands)
 
@@ -113,17 +115,20 @@ esac
         self.assertIn("window-manager configuration", self.output)
         self.assertIn("WM does not process XDG autostart", self.output)
 
-    def test_gnome_desktop_and_session_variants_are_rejected(self):
-        for updates in ({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"},
-                        {"XDG_CURRENT_DESKTOP": "GNOME-Classic:GNOME"},
-                        {"XDG_SESSION_DESKTOP": "gnome-wayland"},
-                        {"DESKTOP_SESSION": "gnome"}):
-            with self.subTest(updates=updates):
-                result = self.run_installer(**updates)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("GNOME sessions", self.output)
-                self.assertFalse((self.home / ".local/bin").exists())
-                self.assertEqual(self.commands, "")
+    def test_gnome_desktop_and_session_variants_install_without_layer_shell(self):
+        for session_type in ("x11", "wayland"):
+            for identifiers in ({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"},
+                                {"XDG_CURRENT_DESKTOP": "GNOME-Classic:GNOME"},
+                                {"XDG_SESSION_DESKTOP": "gnome-wayland"},
+                                {"DESKTOP_SESSION": "gnome"}):
+                with self.subTest(session_type=session_type, identifiers=identifiers):
+                    Path(self.env["INSTALL_LOG"]).unlink(missing_ok=True)
+                    self.assert_installed(self.run_installer(
+                        XDG_SESSION_TYPE=session_type, WAYLAND_DISPLAY="wayland-1", **identifiers))
+                    self.assertIn("GNOME uses a normal CornerNote window", self.output)
+                    self.assertIn("keep your draft", self.output)
+                    self.assertNotIn("GtkLayerShell", self.commands)
+                    self.assertNotIn("apt-get", self.commands)
 
     def test_cinnamon_and_bare_wm_x11_are_accepted(self):
         for desktop in ("X-Cinnamon", "i3", ""):
@@ -136,6 +141,13 @@ esac
             with self.subTest(desktop=desktop):
                 self.assert_installed(self.run_installer(
                     XDG_CURRENT_DESKTOP=desktop, XDG_SESSION_DESKTOP="gnome"))
+
+    def test_budgie_wayland_still_installs_optional_overlay_dependency(self):
+        self.assert_installed(self.run_installer(
+            XDG_CURRENT_DESKTOP="Budgie:GNOME", XDG_SESSION_TYPE="wayland",
+            WAYLAND_DISPLAY="wayland-1"))
+        self.assertIn("apt-get install -y gir1.2-gtklayershell-0.1", self.commands)
+        self.assertNotIn("GNOME uses a normal", self.output)
 
     def test_non_graphical_session_is_rejected(self):
         result = self.run_installer(XDG_SESSION_TYPE="tty", DISPLAY="")
@@ -225,6 +237,21 @@ esac
         self.assertIn("systemctl --user enable cornernote.service", self.commands)
         self.assertIn("save any open draft first", self.output)
         self.assertNotIn("XDG_CURRENT_DESKTOP=", self.service.read_text())
+
+    def test_gnome_manager_without_desktop_identifiers_uses_session_autostart(self):
+        self.assert_installed(self.run_installer(
+            XDG_CURRENT_DESKTOP="ubuntu:GNOME", MANAGER_AVAILABLE="1",
+            MANAGER_ENVIRONMENT="DISPLAY=:9", GRAPHICAL_ACTIVE="1"))
+        self.assertTrue(self.autostart.exists())
+        self.assertFalse(self.service.exists())
+
+    def test_gnome_manager_with_desktop_identifiers_enables_service(self):
+        self.assert_installed(self.run_installer(
+            XDG_CURRENT_DESKTOP="ubuntu:GNOME", MANAGER_AVAILABLE="1",
+            MANAGER_ENVIRONMENT="DISPLAY=:9\nXDG_CURRENT_DESKTOP=ubuntu:GNOME",
+            GRAPHICAL_ACTIVE="1"))
+        self.assertTrue(self.service.exists())
+        self.assertFalse(self.autostart.exists())
 
     def test_x11_service_requires_matching_session_xauthority(self):
         authority = str(self.home / ".Xauthority-session")

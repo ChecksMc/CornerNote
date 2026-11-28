@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CornerNote GTK frontend and daemon for non-GNOME Linux desktops."""
+"""CornerNote GTK frontend and daemon for Linux and Windows."""
 
 from __future__ import annotations
 
@@ -20,19 +20,18 @@ try:
 except (ImportError, ValueError) as exc:
     print(
         "CornerNote requires PyGObject, GTK 3 and Cairo. "
-        "On Fedora install python3-gobject python3-cairo gtk3.",
+        "On Fedora install python3-gobject python3-cairo gtk3; "
+        "on Windows use the MSYS2 UCRT64 setup in README.md.",
         file=sys.stderr,
     )
     raise SystemExit(1) from exc
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from ipc_glib import start_server
+from runtime import start_server, install_shutdown_signals, watch_suspend_resume as watch_host_sleep
 from desktop import create_backend
 from desktop_contract import BackendFactory
 from host_contract import SleepMonitorFactory, Subscription
-from linux_glib import install_shutdown_signals, watch_suspend_resume as watch_logind_sleep
-from session_policy import UnsupportedSessionError, require_supported_linux_session
 from history_view import HistoryPage
 from markdown_render import render_markdown
 from markdown_view import apply_spans, make_view, show_markdown
@@ -76,6 +75,7 @@ class CornerNote(Gtk.Window):
         self.active_search_dialog: Gtk.FileChooserDialog | None = None
         self._updating_append_controls = False
         self._title_was_filepath = False
+        self._quit_pending = False
 
         self.set_title("CornerNote")
         self.set_name("cornernote")
@@ -127,7 +127,7 @@ class CornerNote(Gtk.Window):
         self.desktop.sync_stacking(self.expanded)
 
     def watch_suspend_resume(
-        self, monitor_factory: SleepMonitorFactory = watch_logind_sleep
+        self, monitor_factory: SleepMonitorFactory = watch_host_sleep
     ) -> None:
         """Use the host's sleep subscription without depending on its event API."""
         if self.sleep_monitor is not None:
@@ -298,6 +298,11 @@ class CornerNote(Gtk.Window):
         self.history_button.set_tooltip_text("Browse saved notes · Ctrl+H")
         self.history_button.connect("clicked", lambda *_: self._toggle_history())
         header.pack_end(self.history_button, False, False, 2)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            quit_button = Gtk.Button(label="Quit")
+            quit_button.set_tooltip_text("Quit CornerNote; confirm before discarding a draft")
+            quit_button.connect("clicked", lambda *_: self._request_quit())
+            header.pack_end(quit_button, False, False, 2)
         return header
 
     def _build_note_page(self) -> Gtk.Box:
@@ -404,7 +409,8 @@ class CornerNote(Gtk.Window):
 
         self.dialog_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.dialog_box.get_style_context().add_class("cn-dialog")
-        self.dialog_box.pack_start(Gtk.Label(label="Discard draft?"), True, True, 2)
+        self.discard_prompt_label = Gtk.Label(label="Discard draft?")
+        self.dialog_box.pack_start(self.discard_prompt_label, True, True, 2)
         self.discard_yes = Gtk.Button(label="[ Yes ]")
         no = Gtk.Button(label="[ No ]")
         self.discard_yes.connect("clicked", lambda *_: self._resolve_discard(True))
@@ -1065,11 +1071,16 @@ class CornerNote(Gtk.Window):
         if not self.state.ask_discard():
             self.force_close()
             return
+        self.discard_prompt_label.set_text(
+            "Discard draft and quit?" if self._quit_pending else "Discard draft?"
+        )
         self.dialog_box.show_all()
         self.discard_yes.grab_focus()
 
     def _resolve_discard(self, discard: bool) -> None:
         """Apply the chosen discard response and restore editor focus."""
+        quit_after_discard = discard and self._quit_pending
+        self._quit_pending = False
         if discard:
             self.state.confirm_discard()
             self._clear_editor()
@@ -1078,6 +1089,19 @@ class CornerNote(Gtk.Window):
             self.state.cancel_discard()
             self._focus_editor()
         self.dialog_box.hide()
+        if quit_after_discard:
+            Gtk.main_quit()
+
+    def _request_quit(self) -> None:
+        """Let managed-window users exit the daemon without losing a draft."""
+        self._sync_draft()
+        if not self.state.draft.has_content():
+            Gtk.main_quit()
+            return
+        self._quit_pending = True
+        self._show_note_page()
+        self.force_open()
+        self._open_discard_prompt()
 
     def commit_note(self) -> None:
         """Persist the current draft and clear it only after success."""
@@ -1094,6 +1118,7 @@ class CornerNote(Gtk.Window):
             self._show_status("Nothing to save.")
             return
         print(f"[cornernote] saved {destination}")
+        self._quit_pending = False
         self._clear_editor()
         self.force_close()
 
@@ -1105,6 +1130,10 @@ class CornerNote(Gtk.Window):
     def _on_delete(self, *_args: Any) -> bool:
         """Hide the persistent overlay instead of terminating the daemon."""
         self.state.forced_open = False
+        if self._quit_pending:
+            self._quit_pending = False
+            self.state.cancel_discard()
+            self.dialog_box.hide()
         self.dropdown_open = False
         self.collapse()
         return True
@@ -1131,11 +1160,10 @@ class CornerNote(Gtk.Window):
 
 def main() -> int:
     """Start the GTK daemon and run its event loop."""
-    try:
-        require_supported_linux_session(os.environ)
-    except UnsupportedSessionError as exc:
-        print(f"[cornernote] {exc}", file=sys.stderr)
-        return 1
+    if GLib.get_prgname() != "cornernote":
+        GLib.set_prgname("cornernote")
+    if GLib.get_application_name() != "CornerNote":
+        GLib.set_application_name("CornerNote")
     if not Gtk.init_check()[0]:
         print("[cornernote] No graphical display is available", file=sys.stderr)
         return 1
@@ -1150,7 +1178,9 @@ def main() -> int:
                 f"{window.desktop.selection.reason}", file=sys.stderr
             )
             window.watch_suspend_resume()
-            socket_server = start_server(config["socket_path"], window.toggle)
+            socket_server = start_server(
+                config["socket_path"], window.toggle, on_show=window.force_open,
+            )
             resources.callback(socket_server.close)
             shutdown_signals = install_shutdown_signals(Gtk.main_quit)
             resources.callback(shutdown_signals.close)

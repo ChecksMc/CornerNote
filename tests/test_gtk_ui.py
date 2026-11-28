@@ -146,6 +146,54 @@ class GtkUiTests(unittest.TestCase):
         self.assertFalse(window.state.forced_open)
         self.assertEqual(window.state.draft, draft)
 
+    def test_gnome_and_windows_windows_show_repeatedly_without_hiding_draft(self):
+        from desktop import GnomeBackend, WindowsBackend
+        for factory in (GnomeBackend, WindowsBackend):
+            with self.subTest(backend=factory.__name__):
+                window = self.make_window(backend_factory=factory)
+                window.title_entry.set_text("Managed desktop draft")
+                self.assertTrue(window.get_decorated())
+                window.force_open()
+                window.force_open()
+                self.assertTrue(window.get_visible())
+                self.assertTrue(window.state.forced_open)
+                window._on_delete()
+                self.assertFalse(window.get_visible())
+                self.assertEqual(window.state.draft.title, "Managed desktop draft")
+                self.close_window()
+                self.window = None
+
+    def test_managed_quit_preserves_draft_until_discard_is_confirmed(self):
+        from desktop import GnomeBackend
+        window = self.make_window(backend_factory=GnomeBackend)
+        window.title_entry.set_text("Keep this until confirmed")
+        draft = replace(window.state.draft)
+        with patch.object(self.app.Gtk, "main_quit") as quit_app:
+            window._request_quit()
+            self.assertTrue(window.get_visible())
+            self.assertIn("and quit", window.discard_prompt_label.get_text())
+            quit_app.assert_not_called()
+            window._resolve_discard(False)
+            self.assertEqual(window.state.draft, draft)
+            quit_app.assert_not_called()
+            window._request_quit()
+            window._on_delete()
+            self.assertFalse(window._quit_pending)
+            self.assertEqual(window.state.draft, draft)
+            quit_app.assert_not_called()
+            window._request_quit()
+            window._resolve_discard(True)
+            quit_app.assert_called_once_with()
+            self.assertFalse(window.state.draft.has_content())
+
+    def test_empty_managed_window_quits_without_discard_prompt(self):
+        from desktop import WindowsBackend
+        window = self.make_window(backend_factory=WindowsBackend)
+        with patch.object(self.app.Gtk, "main_quit") as quit_app:
+            window._request_quit()
+            quit_app.assert_called_once_with()
+        self.assertFalse(window.dialog_box.get_visible())
+
     def test_managed_fallback_preserves_visibility_across_resume(self):
         from desktop import WindowBackend
         window = self.make_window(backend_factory=WindowBackend)
@@ -250,8 +298,7 @@ class GtkUiTests(unittest.TestCase):
             with self.subTest(fail_signals=fail_signals):
                 calls = Mock()
                 window, server, signals = calls.window, calls.server, calls.signals
-                with patch.object(self.app, "require_supported_linux_session"), \
-                        patch.object(self.app, "load_config", return_value={"socket_path": "test"}), \
+                with patch.object(self.app, "load_config", return_value={"socket_path": "test"}), \
                         patch.object(self.app, "CornerNote", return_value=window), \
                         patch.object(self.app, "start_server", return_value=server), \
                         patch.object(self.app, "install_shutdown_signals", return_value=signals,
