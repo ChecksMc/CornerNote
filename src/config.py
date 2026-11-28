@@ -14,13 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from palette import CORE_PALETTE_KEYS, PALETTES, complete_palette, valid_color
+from paths import LinuxPaths, PathProvider
 
 Config = dict[str, Any]
 
-CONFIG_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "cornernote"
-)
-CONFIG_PATH = CONFIG_DIR / "config.json"
+_DEFAULT_PATHS = LinuxPaths()
+# Preserve the existing import-time defaults for callers that use these names.
+CONFIG_PATH = _DEFAULT_PATHS.config_path
+CONFIG_DIR = CONFIG_PATH.parent
 DEFAULTS: Config = {
     "width": 380,
     "height": 340,
@@ -61,17 +62,24 @@ DEFAULTS: Config = {
 LAYER_MODES: tuple[str, ...] = ("bottom", "auto", "overlay")
 
 
-def _expand(value: Any) -> Any:
+def _expand(value: Any, *, paths: PathProvider | None = None) -> Any:
+    """Compatibility shim; platform path handling belongs to the provider."""
     if not isinstance(value, str):
         return value
-    if "${XDG_RUNTIME_DIR}" in value and not os.environ.get("XDG_RUNTIME_DIR"):
-        value = value.replace("${XDG_RUNTIME_DIR}", f"/tmp/cornernote-{os.getuid()}")
-    return os.path.expandvars(os.path.expanduser(value))
+    provider = _DEFAULT_PATHS if paths is None else paths
+    return provider.expand(value)
 
 
-def load_config(path: str | Path | None = None) -> Config:
+def load_config(
+    path: str | Path | None = None, *, paths: PathProvider | None = None
+) -> Config:
+    """Load and normalize settings, with optional platform-specific path policy.
+
+    An explicit filename takes precedence over the provider's default. Without
+    an injected provider, retain the existing ``CONFIG_PATH`` default.
+    """
     config = dict(DEFAULTS)
-    path = Path(path or CONFIG_PATH)
+    path = Path(path or (CONFIG_PATH if paths is None else paths.config_path))
     supplied: Config = {}
     try:
         with path.open(encoding="utf-8") as stream:
@@ -87,9 +95,9 @@ def load_config(path: str | Path | None = None) -> Config:
         config["anim_ms"] = 320
     if "position_horizontal" not in supplied and config["idle_fraction"] == 0.10:
         config["idle_fraction"] = 0.04
-    config["socket_path"] = _expand(config["socket_path"])
-    config["default_vault_path"] = _expand(config["default_vault_path"])
-    config["background_image"] = _expand(config.get("background_image", ""))
+    config["socket_path"] = _expand(config["socket_path"], paths=paths)
+    config["default_vault_path"] = _expand(config["default_vault_path"], paths=paths)
+    config["background_image"] = _expand(config.get("background_image", ""), paths=paths)
     if not isinstance(config["background_image"], str):
         config["background_image"] = ""
     if not isinstance(config.get("rounded_corners"), bool):

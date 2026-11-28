@@ -1,18 +1,20 @@
 """Core configuration works independently of the GTK frontend."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import config
 import palette
+import paths
 import style
 
 
@@ -98,6 +100,81 @@ class ConfigPersistenceTests(unittest.TestCase):
         second = config.load_config(self.path)
         self.assertEqual(second["folders"], [])
         self.assertEqual(second["custom_palette"], config.DEFAULTS["custom_palette"])
+
+
+class PathProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_linux_xdg_config_location_and_home_fallback_are_unchanged(self):
+        provider = paths.LinuxPaths()
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root)}):
+            self.assertEqual(provider.config_path, self.root / "cornernote/config.json")
+        with patch.dict(os.environ, {}, clear=True), patch.object(Path, "home", return_value=self.root):
+            self.assertEqual(provider.config_path, self.root / ".config/cornernote/config.json")
+
+    def test_linux_runtime_expansion_and_uid_fallback_are_unchanged(self):
+        provider = paths.LinuxPaths()
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root)}):
+            self.assertEqual(provider.expand("${XDG_RUNTIME_DIR}/cornernote.sock"),
+                             str(self.root / "cornernote.sock"))
+        with patch.dict(os.environ, {}, clear=True), patch.object(paths.os, "getuid", return_value=4242):
+            self.assertEqual(provider.expand("${XDG_RUNTIME_DIR}/cornernote.sock"),
+                             "/tmp/cornernote-4242/cornernote.sock")
+
+    def test_linux_home_and_other_environment_variables_still_expand(self):
+        provider = paths.LinuxPaths()
+        self.assertEqual(provider.expand("~/Documents"), str(Path.home() / "Documents"))
+        with patch.dict(os.environ, {"CORNERNOTE_PATH_TEST": str(self.root)}):
+            self.assertEqual(provider.expand("${CORNERNOTE_PATH_TEST}/notes.md"),
+                             str(self.root / "notes.md"))
+
+    def test_default_loading_still_uses_config_path_compatibility_constant(self):
+        default = self.root / "default.json"
+        default.write_text('{"note_filename": "Default.md"}', encoding="utf-8")
+        with patch.object(config, "CONFIG_PATH", default), patch.dict(os.environ, {"XDG_CONFIG_HOME": "/unused"}):
+            self.assertEqual(config.load_config()["note_filename"], "Default.md")
+
+    def test_injected_provider_works_without_linux_uid_or_xdg_environment(self):
+        class SyntheticPaths:
+            config_path = self.root / "portable-settings.json"
+
+            def expand(self, value):
+                return value.replace("@storage@", "portable-store")
+
+        provider = SyntheticPaths()
+        provider.config_path.write_text(json.dumps({
+            "socket_path": "@storage@/endpoint",
+            "default_vault_path": "@storage@/vault",
+            "background_image": "@storage@/paper.png",
+            "future_platform": {"setting": "keep"},
+        }), encoding="utf-8")
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(paths.os, "getuid", side_effect=AttributeError("unavailable")), \
+             patch.object(paths.LinuxPaths, "config_path", new_callable=PropertyMock,
+                          side_effect=AssertionError("Linux default requested")):
+            loaded = config.load_config(paths=provider)
+        self.assertEqual(loaded["socket_path"], "portable-store/endpoint")
+        self.assertEqual(loaded["default_vault_path"], "portable-store/vault")
+        self.assertEqual(loaded["background_image"], "portable-store/paper.png")
+        self.assertEqual(loaded["future_platform"], {"setting": "keep"})
+
+    def test_explicit_config_path_overrides_injected_provider_default(self):
+        class SyntheticPaths:
+            config_path = self.root / "provider-default.json"
+
+            def expand(self, value):
+                return value
+
+        provider = SyntheticPaths()
+        provider.config_path.write_text('{"note_filename": "Provider.md"}', encoding="utf-8")
+        override = self.root / "override.json"
+        override.write_text('{"note_filename": "Override.md", "future_option": 3}', encoding="utf-8")
+        loaded = config.load_config(override, paths=provider)
+        self.assertEqual(loaded["note_filename"], "Override.md")
+        self.assertEqual(loaded["future_option"], 3)
 
 
 if __name__ == "__main__":
