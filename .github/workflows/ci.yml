@@ -39,7 +39,8 @@ jobs:
         run: python3 -m pytest tests/
 
   gtk-tests:
-    # GTK UI tests mock layer-shell calls, so a plain X server is enough.
+    # GTK UI tests inject a layer-shell API and exercise the X11/window
+    # backends on an isolated display. gtk-layer-shell is deliberately absent.
     # Non-blocking until the suite has a track record on hosted runners;
     # CONTRIBUTING.md documents the Broadway setup it was written against.
     runs-on: ubuntu-latest
@@ -50,7 +51,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
-            gir1.2-gtklayershell-0.1 python3-pytest xvfb
+            python3-pytest xvfb
       - name: Run GTK tests
         env:
           PATH: /usr/bin:/bin

@@ -10,6 +10,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, patch
 
+from gtk_backend import fake_layer_shell
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 
@@ -34,12 +36,18 @@ class GtkUiTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         # Broadway exercises GTK's actual size negotiation without requiring a
         # layer-shell compositor or touching the running CornerNote instance.
-        layer = patch.multiple(self.app.LayerShell, **dict.fromkeys((
+        self.layer_shell = fake_layer_shell()
+        layer = patch.multiple(self.layer_shell, **dict.fromkeys((
             "init_for_window", "set_namespace", "set_layer", "set_monitor",
             "set_anchor", "set_margin", "set_exclusive_zone",
             "set_keyboard_interactivity"), DEFAULT))
         self.layer_mocks = layer.start()
         self.addCleanup(layer.stop)
+        from desktop import LayerShellBackend
+        factory = patch.object(self.app, "create_backend", side_effect=lambda window, config:
+                               LayerShellBackend(window, config, self.layer_shell))
+        factory.start()
+        self.addCleanup(factory.stop)
         self.window = None
         self.addCleanup(self.close_window)
 
@@ -58,19 +66,19 @@ class GtkUiTests(unittest.TestCase):
                 self.app.Gtk.main_iteration_do(False)
             time.sleep(0.005)
 
-    def make_window(self, **settings):
+    def make_window(self, *, backend_factory=None, **settings):
         config = dict(self.style.DEFAULTS,
                       default_vault_path=self.temp.name,
                       theme_source="fallback")
         config.update(settings)
-        self.window = self.app.CornerNote(config)
+        self.window = self.app.CornerNote(config, backend_factory=backend_factory)
         self.settle()
         return self.window
 
     def test_layer_surface_reserves_no_space_and_starts_below_panels(self):
         self.make_window()
         self.layer_mocks["set_layer"].assert_called_once_with(
-            self.window, self.app.LayerShell.Layer.BOTTOM
+            self.window, self.layer_shell.Layer.BOTTOM
         )
         self.layer_mocks["set_exclusive_zone"].assert_called_once_with(
             self.window, 0
@@ -78,7 +86,7 @@ class GtkUiTests(unittest.TestCase):
 
     def test_auto_stacking_raises_above_panels_only_while_open(self):
         window = self.make_window(layer="auto")
-        layers = self.app.LayerShell.Layer
+        layers = self.layer_shell.Layer
         set_layer = self.layer_mocks["set_layer"]
         # Finish animations immediately; margins are not under test here.
         with patch.object(window, "_animate_to",
@@ -92,7 +100,7 @@ class GtkUiTests(unittest.TestCase):
             set_layer.assert_called_once_with(window, layers.BOTTOM)
 
     def test_fixed_stacking_modes_do_not_change_on_expand(self):
-        layers = self.app.LayerShell.Layer
+        layers = self.layer_shell.Layer
         for mode, layer in (("overlay", layers.OVERLAY), ("bottom", layers.BOTTOM)):
             with self.subTest(layer=mode):
                 window = self.make_window(layer=mode)
@@ -113,6 +121,82 @@ class GtkUiTests(unittest.TestCase):
         while not predicate() and time.monotonic() < deadline:
             self.settle()
         self.assertTrue(predicate(), "GTK background operation did not complete")
+
+    def test_managed_fallback_toggles_and_closes_without_losing_draft(self):
+        from desktop import WindowBackend
+        window = self.make_window(backend_factory=WindowBackend)
+        self.assertFalse(window.get_visible())
+        self.assertTrue(window.get_decorated())
+        window.title_entry.set_text("Keep this title")
+        window.content_buffer.set_text("Keep **this draft**")
+        draft = replace(window.state.draft)
+        window.toggle()
+        self.settle()
+        self.assertTrue(window.get_visible())
+        window._on_leave(window, SimpleNamespace(detail=self.app.Gdk.NotifyType.NONLINEAR))
+        window._schedule_collapse()
+        self.assertIsNone(window.collapse_source)
+        self.assertIsNone(window.animation_source)
+        self.assertTrue(window.get_visible())
+        window.pointer_inside = True
+        window.toggle()
+        self.assertFalse(window.get_visible())
+        window.toggle()
+        self.assertTrue(window._on_delete())
+        self.assertFalse(window.get_visible())
+        self.assertFalse(window.state.forced_open)
+        self.assertEqual(window.state.draft, draft)
+
+    def test_managed_fallback_preserves_visibility_across_resume(self):
+        from desktop import WindowBackend
+        window = self.make_window(backend_factory=WindowBackend)
+        window.title_entry.set_text("Survive sleep")
+        for visible in (False, True, False):
+            if visible:
+                window.force_open()
+            else:
+                window.force_close()
+            window._on_prepare_for_sleep(None, "", "", "", "",
+                                         SimpleNamespace(unpack=lambda: (True,)))
+            window._restore_after_resume()
+            self.assertEqual(window.get_visible(), visible)
+            self.assertEqual(window.state.draft.title, "Survive sleep")
+
+    def test_managed_settings_preserve_unavailable_overlay_preferences(self):
+        from desktop import WindowBackend
+        window = self.make_window(
+            backend_factory=WindowBackend, monitor="primary", layer="overlay",
+            offset_y=-999, offset_x=123, idle_fraction=0.037,
+        )
+        window._show_settings()
+        page = window.settings_page
+        for key in ("monitor", "position_horizontal", "position_vertical", "offset_x",
+                    "offset_y", "layer", "idle_percent", "anim_ms", "collapse_delay_ms"):
+            self.assertFalse(page.fields[key].get_sensitive(), key)
+        self.assertTrue(page.fields["width"].get_sensitive())
+        updated = page.read_config(window.config)
+        for key in page.unavailable_settings:
+            self.assertEqual(updated[key], window.config[key], key)
+
+    def test_x11_frontend_animates_and_preserves_draft(self):
+        from desktop import X11Backend
+        window = self.make_window(backend_factory=X11Backend, layer="auto", anim_ms=1)
+        window.title_entry.set_text("X11 draft")
+        with patch.object(window, "move") as move, \
+                patch.object(window, "set_keep_above") as above, \
+                patch.object(window, "set_keep_below") as below:
+            window.force_open()
+            self.wait_for(lambda: window.animation_source is None)
+            move.assert_called_with(window.desktop.x, window.desktop.open_position)
+            above.assert_called_with(True)
+            below.assert_called_with(False)
+            window.pointer_inside = False
+            window.force_close()
+            self.wait_for(lambda: window.animation_source is None)
+            move.assert_called_with(window.desktop.x, window.desktop.idle_position)
+            above.assert_called_with(False)
+            below.assert_called_with(True)
+        self.assertEqual(window.state.draft.title, "X11 draft")
 
     def test_configured_size_is_independent_of_font_and_page(self):
         for size, width, height in ((8, 380, 340), (28, 380, 340), (28, 240, 180)):

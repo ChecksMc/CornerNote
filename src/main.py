@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CornerNote GTK 3 / gtk-layer-shell daemon for KDE Plasma on Wayland."""
+"""CornerNote GTK frontend and daemon for non-GNOME Linux desktops."""
 
 from __future__ import annotations
 
@@ -16,12 +16,11 @@ try:
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
-    gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as LayerShell, Pango
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 except (ImportError, ValueError) as exc:
     print(
-        "CornerNote requires PyGObject GTK 3 and gtk-layer-shell. "
-        "On Fedora install python3-gobject python3-cairo gtk-layer-shell.",
+        "CornerNote requires PyGObject, GTK 3 and Cairo. "
+        "On Fedora install python3-gobject python3-cairo gtk3.",
         file=sys.stderr,
     )
     raise SystemExit(1) from exc
@@ -29,6 +28,8 @@ except (ImportError, ValueError) as exc:
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from ipc import start_server
+from desktop import create_backend
+from desktop_policy import is_gnome_session
 from history_view import HistoryPage
 from markdown_render import render_markdown
 from markdown_view import apply_spans, make_view, show_markdown
@@ -41,7 +42,7 @@ from style import CONFIG_PATH, Config, build_css, load_config, save_config
 class CornerNote(Gtk.Window):
     """Single overlay window; GTK owns all event and animation scheduling."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, *, backend_factory: Any = None) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.config = config
         self.config_path = Path(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
@@ -59,10 +60,8 @@ class CornerNote(Gtk.Window):
         self.animation_start = 0.0
         self.animation_from = 0
         self.animation_to = 0
-        self.position_vertical_edge = LayerShell.Edge.TOP
         self.position_vertical_base = 0
         self.active_monitor: Any | None = None
-        self.current_layer: Any | None = None
         self.theme_monitors: list[Gio.FileMonitor] = []
         self.active_search_dialog: Gtk.FileChooserDialog | None = None
         self._updating_append_controls = False
@@ -76,10 +75,11 @@ class CornerNote(Gtk.Window):
         self.set_size_request(config["width"], config["height"])
         self.set_app_paintable(True)
 
-        LayerShell.init_for_window(self)
-        self._configure_layer_surface()
+        self.desktop = (backend_factory or create_backend)(self, config)
+        self.desktop.initialize()
+        self._sync_layer()
         self._apply_position(initial=True)
-        LayerShell.set_keyboard_interactivity(self, False)
+        self.desktop.set_keyboard_interactivity(False)
 
         self._build_ui()
         self._install_accelerators()
@@ -96,7 +96,12 @@ class CornerNote(Gtk.Window):
         if display is not None:
             display.connect("monitor-added", self._on_monitors_changed)
             display.connect("monitor-removed", self._on_monitors_changed)
-        self.show_all()
+        self.settings_page.set_desktop(self.desktop.selection)
+        if self.desktop.selection.capabilities.edge_overlay:
+            self.show_all()
+        else:
+            # Populate children without briefly mapping the managed window.
+            self.get_child().show_all()
         self.page_stack.set_visible_child_name("note")
         self.dialog_box.hide()
         self.status_label.hide()
@@ -104,34 +109,9 @@ class CornerNote(Gtk.Window):
         self._clock_source = GLib.timeout_add_seconds(30, self._refresh_clock)
         self.settings_page.update_panel.configure(self.config.get("auto_update", False))
 
-    def _configure_layer_surface(self) -> None:
-        """Set up the layer surface; stacking is applied by ``_sync_layer``."""
-        LayerShell.set_namespace(self, "cornernote")
-        # Do not reserve screen space for the note. A zero zone only avoids
-        # other layer-shell surfaces: Plasma's own panels are not layer-shell
-        # surfaces, so the stacking layer decides whether panels cover it.
-        LayerShell.set_exclusive_zone(self, 0)
-        self.current_layer = None
-        self._sync_layer()
-
-    def _desired_layer(self) -> Any:
-        """Return the layer for the configured stacking mode and open state.
-
-        On KWin, ``TOP`` can share its layer with Plasma panels. ``BOTTOM``
-        reliably stays below panels, but also below regular application windows.
-        ``auto`` raises the note to ``OVERLAY`` only while it is open.
-        """
-        mode = self.config.get("layer", "bottom")
-        if mode == "overlay" or (mode == "auto" and self.expanded):
-            return LayerShell.Layer.OVERLAY
-        return LayerShell.Layer.BOTTOM
-
     def _sync_layer(self) -> None:
-        """Apply the desired stacking layer when it differs from the current one."""
-        layer = self._desired_layer()
-        if layer != self.current_layer:
-            LayerShell.set_layer(self, layer)
-            self.current_layer = layer
+        """Apply stacking through the current desktop integration."""
+        self.desktop.sync_stacking(self.expanded)
 
     def watch_suspend_resume(self) -> None:
         """Subscribe to logind sleep notifications and restore the layer surface."""
@@ -173,8 +153,9 @@ class CornerNote(Gtk.Window):
             self._cancel_collapse()
             self._stop_animation()
             self.pointer_inside = False
-            self.expanded = self.state.forced_open
-            LayerShell.set_keyboard_interactivity(self, self.expanded)
+            if self.desktop.selection.capabilities.edge_overlay:
+                self.expanded = self.state.forced_open
+            self.desktop.set_keyboard_interactivity(self.expanded)
             self._sync_layer()
             return
         if self.resume_source is not None:
@@ -189,13 +170,19 @@ class CornerNote(Gtk.Window):
         self.resume_source = None
         self._cancel_collapse()
         self._stop_animation()
+        if not self.desktop.selection.capabilities.edge_overlay:
+            # Keep managed fallback windows exactly as visible/hidden as before
+            # sleep. There is no layer surface to recreate.
+            self._refresh_clock()
+            return GLib.SOURCE_REMOVE
         self.pointer_inside = False
         self.expanded = self.state.forced_open
         self.dropdown_open = False
         self.file_chooser_open = False
         self.hide()
-        self._configure_layer_surface()
-        LayerShell.set_keyboard_interactivity(self, self.expanded)
+        self.desktop.restore()
+        self._sync_layer()
+        self.desktop.set_keyboard_interactivity(self.expanded)
         self.active_monitor = None
         self._apply_position(initial=True)
         self.show()
@@ -212,15 +199,12 @@ class CornerNote(Gtk.Window):
         GLib.idle_add(self._refresh_monitor)
 
     def _refresh_monitor(self) -> bool:
-        _display, monitor, _index = self._monitor_selection()
-        if monitor is not None and monitor != self.active_monitor:
-            self._apply_position()
+        self._apply_position()
         return GLib.SOURCE_REMOVE
 
     def idle_margin(self) -> int:
-        """Return the layer-shell margin that leaves the configured tab visible."""
-        peek = round(self.config["height"] * self.config["idle_fraction"])
-        return self.position_vertical_base - (self.config["height"] - peek)
+        """Return the backend's position for a collapsed note."""
+        return self.desktop.idle_position
 
     def _monitor_selection(self) -> tuple[Any | None, Any | None, int]:
         """Resolve the configured display and return its GDK index."""
@@ -243,73 +227,12 @@ class CornerNote(Gtk.Window):
         return display, monitor, index
 
     def _apply_position(self, initial: bool = False) -> None:
-        """Anchor to a 3x3 screen reference, then apply signed pixel offsets."""
+        """Let the desktop integration position the note where supported."""
         self._stop_animation()
         _display, monitor, _monitor_index = self._monitor_selection()
-        if monitor is not None:
-            if initial or monitor != self.active_monitor:
-                LayerShell.set_monitor(self, monitor)
-                self.active_monitor = monitor
-            geometry = monitor.get_geometry()
-            screen_width, screen_height = geometry.width, geometry.height
-        else:
-            screen = Gdk.Screen.get_default()
-            screen_width = screen.get_width() if screen else self.config["width"]
-            screen_height = screen.get_height() if screen else self.config["height"]
-
-        edges = (
-            LayerShell.Edge.TOP,
-            LayerShell.Edge.BOTTOM,
-            LayerShell.Edge.LEFT,
-            LayerShell.Edge.RIGHT,
-        )
-        for edge in edges:
-            LayerShell.set_anchor(self, edge, False)
-            LayerShell.set_margin(self, edge, 0)
-
-        horizontal = self.config.get("position_horizontal", "right")
-        if horizontal == "left":
-            x_edge = LayerShell.Edge.LEFT
-            x_margin = self.config.get("offset_x", 0)
-        elif horizontal == "center":
-            x_edge = LayerShell.Edge.LEFT
-            x_margin = round(
-                (screen_width - self.config["width"]) / 2
-            ) + self.config.get("offset_x", 0)
-        else:
-            x_edge = LayerShell.Edge.RIGHT
-            x_margin = self.config.get("margin_right", 20) - self.config.get(
-                "offset_x", 0
-            )
-        LayerShell.set_anchor(self, x_edge, True)
-        LayerShell.set_margin(self, x_edge, int(x_margin))
-
-        vertical = self.config.get("position_vertical", "top")
-        offset_y = self.config.get("offset_y", 0)
-        visible_tab = max(
-            1, round(self.config["height"] * self.config["idle_fraction"])
-        )
-        if vertical == "top":
-            y_edge = LayerShell.Edge.TOP
-            y_margin = max(offset_y, 1 - visible_tab)
-        elif vertical == "center":
-            y_edge = LayerShell.Edge.TOP
-            y_margin = round((screen_height - self.config["height"]) / 2) + offset_y
-        else:
-            y_edge = LayerShell.Edge.BOTTOM
-            y_margin = -min(offset_y, visible_tab - 1)
-        LayerShell.set_anchor(self, y_edge, True)
-        self.position_vertical_edge = y_edge
-        self.position_vertical_base = int(y_margin)
-        LayerShell.set_margin(
-            self,
-            y_edge,
-            (
-                self.idle_margin()
-                if initial or not self.expanded
-                else self.position_vertical_base
-            ),
-        )
+        self.active_monitor = monitor
+        self.desktop.apply_position(monitor, initial, self.expanded)
+        self.position_vertical_base = self.desktop.open_position
 
     def _build_ui(self) -> None:
         """Construct the note editor, status area, and root layout."""
@@ -775,7 +698,9 @@ class CornerNote(Gtk.Window):
         self.content_view.grab_focus()
 
     def _on_enter(self, _widget: Any, event: Any) -> bool:
-        """Expand the note when the pointer enters its layer surface."""
+        """Expand an edge overlay when the pointer enters its exposed tab."""
+        if not self.desktop.selection.capabilities.edge_overlay:
+            return False
         if event.detail == Gdk.NotifyType.INFERIOR:
             return False
         self.pointer_inside = True
@@ -785,6 +710,8 @@ class CornerNote(Gtk.Window):
 
     def _on_leave(self, _widget: Any, event: Any) -> bool:
         """Schedule collapse after pointer and transient menus leave."""
+        if not self.desktop.selection.capabilities.edge_overlay:
+            return False
         if event.detail == Gdk.NotifyType.INFERIOR:
             return False
         self.pointer_inside = False
@@ -800,10 +727,13 @@ class CornerNote(Gtk.Window):
     def _animate_to(
         self, target: int, on_done: Callable[[], None] | None = None
     ) -> None:
-        """Animate the active edge margin; call ``on_done`` once it arrives."""
+        """Animate a backend position; call ``on_done`` once it arrives."""
         self._stop_animation()
-        edge = self.position_vertical_edge
-        current = LayerShell.get_margin(self, edge)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            if on_done is not None:
+                on_done()
+            return
+        current = self.desktop.get_position()
         self.animation_from = current
         self.animation_to = target
         self.animation_start = time.monotonic()
@@ -816,7 +746,7 @@ class CornerNote(Gtk.Window):
             value = round(
                 self.animation_from + (self.animation_to - self.animation_from) * eased
             )
-            LayerShell.set_margin(self, edge, value)
+            self.desktop.set_position(value)
             if progress >= 1.0:
                 self.animation_source = None
                 if on_done is not None:
@@ -840,6 +770,8 @@ class CornerNote(Gtk.Window):
 
     def _schedule_collapse(self) -> None:
         """Schedule a deferred collapse after pointer leave."""
+        if not self.desktop.selection.capabilities.edge_overlay:
+            return
         self._cancel_collapse()
 
         def finish() -> bool:
@@ -863,10 +795,14 @@ class CornerNote(Gtk.Window):
     def expand(self, focus: bool = False) -> None:
         """Reveal the overlay and optionally focus the active editor."""
         self.expanded = True
-        LayerShell.set_keyboard_interactivity(self, True)
+        self.desktop.set_keyboard_interactivity(True)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            self.show()
         # Raise after sliding out so the note emerges from behind a panel on
         # the same edge instead of drawing its hidden part over the panel.
         self._animate_to(self.position_vertical_base, on_done=self._sync_layer)
+        if focus and self.desktop.selection.name == "x11":
+            self.present()
         if not focus or self.page_stack.get_visible_child_name() == "settings":
             return
         if self.page_stack.get_visible_child_name() == "history":
@@ -885,7 +821,10 @@ class CornerNote(Gtk.Window):
             return
         self._cancel_collapse()
         self.expanded = False
-        LayerShell.set_keyboard_interactivity(self, False)
+        self.desktop.set_keyboard_interactivity(False)
+        if not self.desktop.selection.capabilities.edge_overlay:
+            self.hide()
+            return
         # Lower before sliding away so the collapsing note tucks behind panels.
         self._sync_layer()
         self._animate_to(self.idle_margin())
@@ -893,14 +832,14 @@ class CornerNote(Gtk.Window):
     def force_open(self) -> None:
         """Open the overlay and retain it until toggled closed."""
         self.state.forced_open = True
-        LayerShell.set_keyboard_interactivity(self, True)
-        self.present()
+        self.desktop.set_keyboard_interactivity(True)
         self.expand(focus=True)
+        self.present()
 
     def force_close(self) -> None:
         """Clear forced-open mode and collapse when the pointer is outside."""
         self.state.forced_open = False
-        if not self.pointer_inside:
+        if not self.pointer_inside or not self.desktop.selection.capabilities.edge_overlay:
             self.collapse()
 
     def toggle(self) -> None:
@@ -1183,20 +1122,30 @@ class CornerNote(Gtk.Window):
 
     def _on_delete(self, *_args: Any) -> bool:
         """Hide the persistent overlay instead of terminating the daemon."""
-        self.force_close()
+        self.state.forced_open = False
+        self.dropdown_open = False
+        self.collapse()
         return True
 
 
 def main() -> int:
     """Start the GTK daemon and run its event loop."""
-    if os.environ.get("XDG_SESSION_TYPE") not in (None, "wayland"):
+    if is_gnome_session(os.environ):
         print(
-            "CornerNote requires a Wayland session (gtk-layer-shell).", file=sys.stderr
+            "GNOME sessions are outside CornerNote's supported desktop scope. "
+            "Use a non-GNOME X11 or Wayland session.", file=sys.stderr
         )
+        return 1
+    if not Gtk.init_check()[0]:
+        print("[cornernote] No graphical display is available", file=sys.stderr)
         return 1
     try:
         config = load_config(os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH))
         window = CornerNote(config)
+        print(
+            f"[cornernote] desktop backend: {window.desktop.selection.name}: "
+            f"{window.desktop.selection.reason}", file=sys.stderr
+        )
         window.watch_suspend_resume()
         socket_server = start_server(config["socket_path"], window.toggle)
     except (OSError, RuntimeError, ValueError) as exc:
