@@ -20,6 +20,7 @@ class BundleTests(unittest.TestCase):
                 names = archive.namelist()
         self.assertIn("CornerNote/install.sh", names)
         self.assertIn("CornerNote/src/main.py", names)
+        self.assertIn("CornerNote/packaging/windows/CornerNote.iss", names)
         for name in names:
             self.assertFalse(name.startswith(("CornerNote/docs/", "CornerNote/tests/")), name)
             self.assertNotIn(Path(name).suffix.lower(), bundle.EXCLUDE_SUFFIXES, name)

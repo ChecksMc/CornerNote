@@ -93,6 +93,28 @@ jobs:
           tests/test_windows_notes.py
           tests/test_windows_history.py
           tests/test_markdown_render.py tests/test_update_cli.py
+      - name: Build Windows installer executable
+        shell: pwsh
+        run: |
+          $compiler = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $compiler) { throw 'Inno Setup 6 is unavailable on the Windows runner.' }
+          & $compiler /Qp 'packaging\windows\CornerNote.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = 'dist\windows\CornerNote-Setup.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+          "$hash  CornerNote-Setup.exe" | Set-Content -Encoding ascii "$installer.sha256"
+      - name: Upload Windows installer executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: CornerNote-Windows-Installer
+          path: |
+            dist/windows/CornerNote-Setup.exe
+            dist/windows/CornerNote-Setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
       - name: Run experimental native GTK tests
         continue-on-error: true
         shell: msys2 {0}

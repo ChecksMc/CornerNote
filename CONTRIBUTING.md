@@ -12,6 +12,20 @@ In another terminal, use `./corner-note show` to open the running window.
 On Windows, use the generated MSYS2 UCRT64 launchers from the README setup so
 the DLL and typelib environment is available.
 
+The Windows setup executable is defined in
+`packaging/windows/CornerNote.iss`. Build it with Inno Setup 6 from the
+repository root:
+
+```powershell
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\CornerNote.iss
+```
+
+The output is `dist\windows\CornerNote-Setup.exe`. Windows CI compiles that
+same script, calculates its SHA-256 digest, and uploads both files as the
+`CornerNote-Windows-Installer` artifact. Compiling does not require MSYS2;
+running the resulting setup currently requires the UCRT64 runtime described in
+the README.
+
 Run the headless suite with pytest (use the UCRT64 Python on Windows):
 
 ```sh
