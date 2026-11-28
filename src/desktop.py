@@ -1,7 +1,8 @@
-"""GTK window integrations selected by display capabilities, not desktop names.
+"""GTK window integrations for overlays and managed desktop windows.
 
-Session policy and geometry live in desktop_policy so a future Qt frontend can
-reuse them without importing GTK. gtk-layer-shell is loaded only on Wayland.
+Display policy and geometry remain reusable without GTK. GNOME deliberately
+uses a managed window on either display protocol, and Windows uses its native
+GDK backend. gtk-layer-shell is loaded only for other Wayland integrations.
 """
 
 from __future__ import annotations
@@ -15,8 +16,8 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk
 
 from desktop_policy import Rectangle, select_backend, window_placement
-from desktop_contract import DesktopBackend
-from session_policy import require_supported_linux_session
+from desktop_contract import BackendSelection, Capabilities, DesktopBackend
+from session_policy import is_gnome_session
 
 
 def load_layer_shell() -> Any | None:
@@ -39,15 +40,20 @@ def display_kind(display: Any) -> str:
         return "wayland"
     if "x11" in name:
         return "x11"
+    if "win32" in name:
+        return "win32"
     raise RuntimeError(f"Unsupported GDK display: {display.__gtype__.name}")
 
 
 def create_backend(window: Any, config: dict[str, Any]) -> DesktopBackend:
-    require_supported_linux_session(os.environ)
     display = Gdk.Display.get_default()
     if display is None:
         raise RuntimeError("No graphical display is available")
     kind = display_kind(display)
+    if kind == "win32":
+        return WindowsBackend(window, config)
+    if is_gnome_session(os.environ):
+        return GnomeBackend(window, config)
     layer_shell = load_layer_shell() if kind == "wayland" else None
     supported = bool(
         layer_shell is not None and getattr(layer_shell, "is_supported", lambda: False)()
@@ -61,7 +67,7 @@ def create_backend(window: Any, config: dict[str, Any]) -> DesktopBackend:
 
 
 class WindowBackend:
-    """Managed Wayland fallback: the compositor places a regular, closable window."""
+    """Managed window: the desktop places a regular, closable window."""
 
     def __init__(self, window: Any, config: dict[str, Any]) -> None:
         self.window = window
@@ -76,7 +82,7 @@ class WindowBackend:
         self.window.set_focus_on_map(False)
 
     def apply_position(self, monitor: Any, initial: bool, expanded: bool) -> None:
-        # xdg-toplevel offers no arbitrary screen position or output selection.
+        # The desktop owns placement and output selection for managed windows.
         pass
 
     def sync_stacking(self, expanded: bool) -> None:
@@ -97,6 +103,35 @@ class WindowBackend:
     def restore(self) -> None:
         """Managed windows do not need layer surface recreation after sleep."""
         pass
+
+
+class GnomeBackend(WindowBackend):
+    """GNOME integration using a normal window on Wayland and X11."""
+
+    def __init__(self, window: Any, config: dict[str, Any]) -> None:
+        super().__init__(window, config)
+        self.selection = BackendSelection(
+            "window",
+            Capabilities(False, False, False, False),
+            "GNOME normal window. Open CornerNote or use corner-note toggle "
+            "to show it; toggle again or close the window to hide it and "
+            "preserve your draft. "
+            "GNOME manages placement, monitor selection, and stacking.",
+        )
+
+
+class WindowsBackend(WindowBackend):
+    """Native GTK Win32 integration using a normal desktop window."""
+
+    def __init__(self, window: Any, config: dict[str, Any]) -> None:
+        super().__init__(window, config)
+        self.selection = BackendSelection(
+            "window",
+            Capabilities(False, False, False, False),
+            "Windows normal window. Open CornerNote to show it; use "
+            "corner-note toggle or close the window to hide it and preserve "
+            "your draft. Windows manages placement and stacking.",
+        )
 
 
 class X11Backend(WindowBackend):

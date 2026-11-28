@@ -1,15 +1,15 @@
-"""Current Linux support policy, separate from reusable desktop capabilities."""
+"""Linux desktop identification for host-specific window behavior."""
 
 from collections.abc import Mapping
 import re
 
 
 class UnsupportedSessionError(ValueError):
-    """The selected host integration does not support this session."""
+    """Compatibility exception retained for older application entry points."""
 
 
 def is_gnome_session(environ: Mapping[str, str]) -> bool:
-    """Recognize GNOME identifiers without excluding other GTK desktops."""
+    """Recognize GNOME identifiers without changing other GTK desktop behavior."""
     current = {
         token.lower()
         for token in re.split(r"[:;\s]+", environ.get("XDG_CURRENT_DESKTOP", ""))
@@ -27,9 +27,8 @@ def is_gnome_session(environ: Mapping[str, str]) -> bool:
 
 
 def require_supported_linux_session(environ: Mapping[str, str]) -> None:
-    """Gate the shipped Linux integration; future hosts choose their own policy."""
-    if is_gnome_session(environ):
-        raise UnsupportedSessionError(
-            "GNOME sessions are outside CornerNote's supported desktop scope. "
-            "Run CornerNote in a non-GNOME Wayland or X11 session."
-        )
+    """Compatibility hook: all Linux desktops, including GNOME, are accepted.
+
+    Display availability is validated by GTK and the backend factory. Desktop
+    identification selects behavior rather than rejecting a desktop session.
+    """

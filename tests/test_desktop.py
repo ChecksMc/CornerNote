@@ -12,9 +12,6 @@ import pytest
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from session_policy import UnsupportedSessionError
-
-
 @pytest.fixture
 def desktop():
     """Load an isolated integration module, leaving real GTK imports untouched."""
@@ -221,7 +218,10 @@ def test_layer_shell_can_restore_before_gdk_rediscovers_outputs(desktop, config)
     layer.set_monitor.assert_not_called()
 
 
-@pytest.mark.parametrize("name,expected", [("GdkX11Display", "x11"), ("GdkWaylandDisplay", "wayland")])
+@pytest.mark.parametrize("name,expected", [
+    ("GdkX11Display", "x11"), ("GdkWaylandDisplay", "wayland"),
+    ("GdkWin32Display", "win32"),
+])
 def test_display_probe_uses_actual_gdk_type(desktop, name, expected):
     os.environ["XDG_SESSION_TYPE"] = "wayland" if expected == "x11" else "x11"
     assert desktop.display_kind(SimpleNamespace(__gtype__=SimpleNamespace(name=name))) == expected
@@ -265,10 +265,66 @@ def test_no_display_has_actionable_error(desktop, config):
         desktop.create_backend(Mock(), config)
 
 
-def test_gnome_is_excluded_even_with_x11_display(desktop, config):
+@pytest.mark.parametrize("display_type", ["GdkX11Display", "GdkWaylandDisplay"])
+@pytest.mark.parametrize("identifiers", [
+    {"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"},
+    {"XDG_CURRENT_DESKTOP": "GNOME-Classic:GNOME"},
+    {"XDG_SESSION_DESKTOP": "gnome-wayland"},
+    {"DESKTOP_SESSION": "gnome"},
+])
+def test_gnome_uses_decorated_managed_window_without_layer_shell_probe(
+    desktop, config, display_type, identifiers,
+):
     desktop.Gdk.Display.get_default.return_value = SimpleNamespace(
-        __gtype__=SimpleNamespace(name="GdkX11Display")
+        __gtype__=SimpleNamespace(name=display_type)
     )
-    os.environ["XDG_CURRENT_DESKTOP"] = "ubuntu:GNOME"
-    with pytest.raises(UnsupportedSessionError, match="GNOME"):
-        desktop.create_backend(Mock(), config)
+    window = Mock()
+    with patch.dict(os.environ, identifiers), patch.object(desktop, "load_layer_shell") as loader:
+        backend = desktop.create_backend(window, config)
+    assert isinstance(backend, desktop.GnomeBackend)
+    loader.assert_not_called()
+    backend.initialize()
+    backend.apply_position(monitor(), initial=True, expanded=False)
+    backend.sync_stacking(True)
+    backend.focus_on_expand()
+    window.set_decorated.assert_called_once_with(True)
+    window.present.assert_called_once_with()
+    window.move.assert_not_called()
+    window.set_type_hint.assert_not_called()
+    window.set_keep_above.assert_not_called()
+    assert not any(vars(backend.selection.capabilities).values())
+    assert "GNOME normal window" in backend.selection.reason
+    assert "preserve your draft" in backend.selection.reason
+
+
+@pytest.mark.parametrize("display_type", ["GdkX11Display", "GdkWaylandDisplay"])
+def test_budgie_compatibility_token_keeps_overlay_backend(desktop, config, display_type):
+    desktop.Gdk.Display.get_default.return_value = SimpleNamespace(
+        __gtype__=SimpleNamespace(name=display_type)
+    )
+    layer = layer_api()
+    layer.is_supported.return_value = True
+    with patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Budgie:GNOME"}), \
+         patch.object(desktop, "load_layer_shell", return_value=layer):
+        backend = desktop.create_backend(Mock(), config)
+    expected = desktop.X11Backend if "X11" in display_type else desktop.LayerShellBackend
+    assert isinstance(backend, expected)
+
+
+def test_native_windows_uses_managed_backend_without_linux_protocols(desktop, config):
+    desktop.Gdk.Display.get_default.return_value = SimpleNamespace(
+        __gtype__=SimpleNamespace(name="GdkWin32Display")
+    )
+    window = Mock()
+    # Native display selection also wins over stale session identifiers.
+    with patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}), \
+         patch.object(desktop, "load_layer_shell") as loader:
+        backend = desktop.create_backend(window, config)
+    assert isinstance(backend, desktop.WindowsBackend)
+    loader.assert_not_called()
+    backend.initialize()
+    backend.focus_on_expand()
+    window.set_decorated.assert_called_once_with(True)
+    window.present.assert_called_once_with()
+    assert not any(vars(backend.selection.capabilities).values())
+    assert "Windows normal window" in backend.selection.reason

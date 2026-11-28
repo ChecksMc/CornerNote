@@ -14,20 +14,20 @@ from desktop_policy import (
 )
 from desktop_contract import BackendUnavailableError
 from session_policy import (
-    UnsupportedSessionError, is_gnome_session, require_supported_linux_session,
+    is_gnome_session, require_supported_linux_session,
 )
 
 
 class DesktopPolicyTests(unittest.TestCase):
-    def test_gnome_variants_are_explicitly_outside_scope(self):
+    def test_gnome_variants_are_recognized_and_accepted(self):
         for desktop in ("GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME", "gnome-flashback", " GNOME "):
             for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
                 with self.subTest(desktop=desktop, key=key):
                     env = {key: desktop}
                     self.assertTrue(is_gnome_session(env))
-                    with self.assertRaisesRegex(UnsupportedSessionError, "non-GNOME"):
-                        require_supported_linux_session(env)
-                    # Capabilities remain reusable by a future GNOME host.
+                    require_supported_linux_session(env)
+                    # Host integration chooses the GNOME normal window; pure
+                    # display capabilities remain independent of session names.
                     self.assertEqual(select_backend("x11", False).name, "x11")
 
     def test_other_desktops_and_unknown_window_managers_are_accepted(self):
