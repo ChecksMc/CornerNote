@@ -67,12 +67,12 @@ class WindowsPaths:
     def expand(self, value: str) -> str:
         """Expand Windows/Python path notation without requiring Unix user IDs."""
         environment = {key.casefold(): item for key, item in os.environ.items()}
-        # Keep old configurations usable. Windows stores local IPC metadata in
-        # its own user directory even when launched from an MSYS2 shell.
-        environment["xdg_runtime_dir"] = str(self.runtime_dir)
-
         def replace_variable(match: re.Match[str]) -> str:
             name = next(group for group in match.groups() if group is not None)
+            # Resolve platform defaults only when requested. Expanding an
+            # unrelated variable must also work without profile/AppData vars.
+            if name.casefold() == "xdg_runtime_dir":
+                return str(self.runtime_dir)
             return environment.get(name.casefold(), match.group(0))
 
         expanded = re.sub(

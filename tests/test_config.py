@@ -92,7 +92,9 @@ class ConfigPersistenceTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "disk unavailable"):
                 config.save_config(dict(config.DEFAULTS, note_filename="New.md"), self.path)
         self.assertEqual(self.path.read_bytes(), before)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        entries = list(self.path.parent.iterdir())
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(os.path.samefile(entries[0], self.path))
 
     def test_loaded_mutable_values_do_not_change_future_defaults(self):
         first = config.load_config(self.path)
@@ -212,6 +214,16 @@ class PathProviderTests(unittest.TestCase):
                     self.assertEqual(provider.expand(value), folder + "/note.md")
             self.assertEqual(provider.expand("%MISSING%/${MISSING}/$MISSING"),
                              "%MISSING%/${MISSING}/$MISSING")
+
+    def test_windows_expansion_does_not_resolve_unrequested_profile_paths(self):
+        provider = paths.WindowsPaths()
+        with patch.dict(os.environ, {"CORNERNOTE_STORE": "notes"}, clear=True), \
+                patch.object(paths.WindowsPaths, "runtime_dir", new_callable=PropertyMock,
+                             side_effect=AssertionError("runtime directory not requested")), \
+                patch.object(Path, "home", side_effect=RuntimeError("No Windows profile")):
+            self.assertEqual(provider.expand("%cornernote_store%/note.md"), "notes/note.md")
+            self.assertEqual(provider.expand("${MISSING}"), "${MISSING}")
+            self.assertEqual(provider.expand("relative.md"), "relative.md")
 
     def test_windows_configuration_loads_existing_schema_and_metadata_location(self):
         roaming, local = self.root / "Roaming", self.root / "Local"
