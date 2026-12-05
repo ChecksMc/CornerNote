@@ -64,6 +64,9 @@ def test_windows_setup_is_per_user_executable_and_reuses_install_contract():
     assert "-Msys2Root" in source
     assert "RuntimeIsValid" in source
     assert "CurStep <> ssPostInstall" in source
+    assert "{param:MSYS2ROOT|}" in source
+    assert "{param:AUTOSTART|keep}" in source
+    assert "Invalid /AUTOSTART value" in source
 
 
 @pytest.mark.parametrize("saved,existing,requested,expected", [
@@ -117,7 +120,8 @@ def test_windows_preference_atomic_failure_preserves_config(tmp_path):
     (["toggle"], "corner-note", ["toggle"]),
     (["--daemon"], "src/main.py", []),
 ])
-def test_generated_bootstrap_selects_entrypoint_and_preserves_literal_paths(tmp_path, arguments, target, expected):
+@pytest.mark.parametrize("emulate_windows", [False, True])
+def test_generated_bootstrap_selects_entrypoint_and_preserves_literal_paths(tmp_path, arguments, target, expected, emulate_windows):
     # The installer embeds these paths as base64 JSON, rather than interpolating
     # them as Python or shell source. Test both routing and inherited DLL setup.
     repository = tmp_path / "CornerNote spaces ' & % ! ü"
@@ -135,6 +139,7 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     'dll': os.environ['PYGI_DLL_PATH'], 'path': os.environ['PATH'],
     'typelibs': os.environ['GI_TYPELIB_PATH'],
     'schemas': os.environ['GSETTINGS_SCHEMA_DIR'],
+    'backend': os.environ.get('GDK_BACKEND'),
     'config_override': os.environ.get('CORNERNOTE_CONFIG'),
 }), encoding='utf-8')
 """
@@ -142,13 +147,18 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     (repository / "src/main.py").write_text(entrypoint, encoding="utf-8")
     payload = json.dumps({"repository": str(repository), "ucrt_bin": str(runtime_bin)}).encode()
     source = bootstrap_template().replace("__CORNERNOTE_BOOTSTRAP_CONFIG__", base64.b64encode(payload).decode())
+    if emulate_windows and sys.platform != "win32":
+        # Exercise Win32 backend selection even on Linux; the fake scripts
+        # above deliberately import no GTK or native Windows modules.
+        source = "import sys\nsys.platform = 'win32'\n" + source
     bootstrap = tmp_path / "bootstrap.pyw"
     bootstrap.write_text(source, encoding="utf-8")
     config_override = str(tmp_path / "chosen settings.json")
 
     result = subprocess.run(
         [sys.executable, str(bootstrap), *arguments],
-        env=dict(os.environ, CORNERNOTE_LAUNCH_RESULT=str(output), CORNERNOTE_CONFIG=config_override),
+        env=dict(os.environ, CORNERNOTE_LAUNCH_RESULT=str(output), CORNERNOTE_CONFIG=config_override,
+                 GDK_BACKEND="x11"),
         capture_output=True, text=True, timeout=10,
     )
 
@@ -161,3 +171,4 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     assert Path(launched["typelibs"]) == runtime_bin.parent / "lib/girepository-1.0"
     assert Path(launched["schemas"]) == runtime_bin.parent / "share/glib-2.0/schemas"
     assert launched["config_override"] == config_override
+    assert launched["backend"] == ("win32" if sys.platform == "win32" or emulate_windows else "x11")

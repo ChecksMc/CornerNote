@@ -72,7 +72,7 @@ $UcrtRoot = Split-Path -Parent $UcrtBin
 
 # Test the same DLL/typelib environment that the generated bootstrap will use.
 $SavedEnvironment = @{}
-foreach ($Name in @('PATH', 'PYGI_DLL_PATH', 'GI_TYPELIB_PATH', 'GSETTINGS_SCHEMA_DIR')) {
+foreach ($Name in @('PATH', 'PYGI_DLL_PATH', 'GI_TYPELIB_PATH', 'GSETTINGS_SCHEMA_DIR', 'GDK_BACKEND')) {
     $SavedEnvironment[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
 }
 try {
@@ -80,6 +80,9 @@ try {
     $env:PYGI_DLL_PATH = $UcrtBin
     $env:GI_TYPELIB_PATH = Join-Path $UcrtRoot 'lib\girepository-1.0'
     $env:GSETTINGS_SCHEMA_DIR = Join-Path $UcrtRoot 'share\glib-2.0\schemas'
+    # A launcher may inherit GDK_BACKEND=x11/wayland from an MSYS2 shell.
+    # This installation always uses the native Windows display backend.
+    $env:GDK_BACKEND = 'win32'
     $Probe = "import sys; assert sys.platform == 'win32'; import gi, cairo; gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0'); from gi.repository import Gtk, Gdk, Gio, GLib, Pango"
     try {
         & $PythonExe -c $Probe
@@ -181,6 +184,8 @@ os.environ["PYGI_DLL_PATH"] = str(ucrt_bin)
 os.environ["GI_TYPELIB_PATH"] = str(ucrt_root / "lib" / "girepository-1.0")
 os.environ["GSETTINGS_SCHEMA_DIR"] = str(ucrt_root / "share" / "glib-2.0" / "schemas")
 os.environ["XDG_DATA_DIRS"] = str(ucrt_root / "share") + os.pathsep + os.environ.get("XDG_DATA_DIRS", "")
+if sys.platform == "win32":
+    os.environ["GDK_BACKEND"] = "win32"
 if hasattr(os, "add_dll_directory"):
     dll_directory = os.add_dll_directory(str(ucrt_bin))
 
