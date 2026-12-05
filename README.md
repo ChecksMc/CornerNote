@@ -73,7 +73,7 @@ token.
 | Desktop / window manager | Display and backend | Behavior | Verification status |
 | --- | --- | --- | --- |
 | GNOME | Normal window; Wayland and X11 integrations implemented | App-menu/shortcut launch, standard window controls, draft-preserving hide | User reports expected behavior; session type and version unspecified |
-| GNOME Shell extension | Native Shell popup; targets Shell 45–51 | Top-bar icon, Markdown quick notes, date, Ctrl+Enter save, full-editor launcher | Experimental; isolated interaction and installer tests pass, live Shell testing pending |
+| GNOME Shell extension | Native Shell popup; targets Shell 45–51 | Top-bar icon, Markdown quick notes, date, Ctrl+Enter save, full-editor launcher | Basic popup user-confirmed; input refinements pass isolated checks, native retest pending |
 | KDE Plasma 5.x / 6.x with KWin | Wayland, layer-shell | Existing edge overlay, monitor selection, stacking, and hover controls | Previously supported integration; preserved by regression tests |
 | Sway on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Niri |
 | Niri on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Sway |
@@ -114,8 +114,11 @@ Click the **note icon in the top bar** to open the Shell-native popup. Enter a
 title, Markdown body, and optional date (`today`, `tomorrow`, or `none`).
 Choose **Save note** or press **Ctrl+Enter** to save using your existing vault
 settings. A title ending in `.md` appends to that file, as in the full editor.
-Errors keep the draft available for retry. **Hide**, **Escape**, and clicking
-outside close the popup and retain the draft. The popup does not need the GTK
+Errors keep the draft available for retry. **Escape**, clicking the top-bar
+icon again, and clicking outside close the popup and retain the draft. The
+input starts at the top, wraps long links, follows the cursor while scrolling,
+and offers native copy/paste menus. Reopening returns to the last editing
+field. The popup does not need the GTK
 daemon to be running. **Open full editor / settings** opens the normal app for
 History, appearance, vault setup, and other controls; the two editors have
 separate drafts.

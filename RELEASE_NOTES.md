@@ -9,7 +9,8 @@ autosave/recovery is the next planned priority after that checkpoint.
 - User-confirmed Fedora Wayland operation on Sway and Niri with the same
   existing installation.
 - GNOME was reported to behave as expected; session type and version were
-  not specified.
+  not specified. The Shell top-bar popup was also confirmed to work; the
+  subsequent input refinements await native retesting.
 - Windows manual testing is pending. The reported native CI failures have
   source fixes and need a native rerun; X11 overlays, Hyprland, and other
   untested targets remain unverified.
@@ -73,6 +74,10 @@ autosave/recovery is the next planned priority after that checkpoint.
 
 ## Changed
 
+- The GNOME popup has a larger, top-aligned writing area, wraps long links,
+  scrolls to the caret, provides native copy/paste menus, and restores the last
+  focused field. Removed the Hide button; Escape, the top-bar icon, and outside
+  clicks still close the popup while retaining the draft.
 - Windows History uses native file-handle validation instead of Unix-only
   directory descriptors. Windows device names and alternate file streams are
   rejected before saving, preserving the draft on invalid destinations.

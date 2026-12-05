@@ -1,5 +1,8 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -7,6 +10,26 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import * as ShellEntry from 'resource:///org/gnome/shell/ui/shellEntry.js';
+
+const NoteEntry = GObject.registerClass(class CornerNoteEntry extends St.Entry {
+    vfunc_allocate(box) {
+        super.vfunc_allocate(box);
+        // St.Entry centers both actors vertically, even in multiline mode.
+        // Keep the native entry styling and clipboard behavior, but lay out
+        // the text and placeholder from the top of the writing area.
+        const content = this.get_theme_node().get_content_box(box);
+        for (const actor of [this.clutter_text, this.get_hint_actor()]) {
+            if (!actor)
+                continue;
+            const allocation = actor.get_allocation_box();
+            const height = allocation.y2 - allocation.y1;
+            allocation.y1 = content.y1;
+            allocation.y2 = content.y1 + height;
+            actor.allocate(allocation);
+        }
+    }
+});
 
 function emptyDraft() {
     return {title: '', content: '', date_tag: ''};
@@ -21,6 +44,7 @@ function verticalBox(properties = {}) {
 
 export default class CornerNoteExtension extends Extension {
     enable() {
+        this._disabling = false;
         // Plain draft data survives disable/enable (including screen lock).
         // It intentionally does not survive a Shell restart or logout.
         this._draft ??= emptyDraft();
@@ -40,13 +64,14 @@ export default class CornerNoteExtension extends Extension {
 
         this._title = new St.Entry({hint_text: 'Title or path/to/note.md',
             accessible_name: 'Note title', can_focus: true, x_expand: true});
-        this._body = new St.Entry({hint_text: 'Write a Markdown note…',
+        this._body = new NoteEntry({hint_text: 'Write a Markdown note…',
             accessible_name: 'Note body', can_focus: true, x_expand: true,
             style_class: 'cornernote-body'});
         const text = this._body.clutter_text;
         text.set_single_line_mode(false);
         text.set_activatable(false);
         text.set_line_wrap(true);
+        text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);
         text.set_max_length(262144);
         this._title.clutter_text.set_max_length(4096);
         this._date = new St.Entry({hint_text: 'Date: today, tomorrow, none…',
@@ -57,6 +82,7 @@ export default class CornerNoteExtension extends Extension {
         const scroll = new St.ScrollView({style_class: 'cornernote-body-scroll',
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
             x_expand: true});
+        this._bodyScroll = scroll;
         const bodyBox = verticalBox({x_expand: true});
         bodyBox.add_child(this._body);
         // ScrollView's single-child API differs between supported Shell versions.
@@ -67,15 +93,10 @@ export default class CornerNoteExtension extends Extension {
         form.add_child(scroll);
         form.add_child(this._date);
 
-        const actions = new St.BoxLayout({style_class: 'cornernote-actions'});
         this._save = new St.Button({label: 'Save note', style_class: 'button',
             can_focus: true, x_expand: true, accessible_name: 'Save note (Control Enter)'});
-        const hide = new St.Button({label: 'Hide', style_class: 'button', can_focus: true});
         this._save.connect('clicked', () => this._submit());
-        hide.connect('clicked', () => this._indicator.menu.close());
-        actions.add_child(this._save);
-        actions.add_child(hide);
-        form.add_child(actions);
+        form.add_child(this._save);
         this._status = new St.Label({text: 'Ctrl+Enter saves · Esc hides',
             style_class: 'cornernote-status', x_expand: true});
         this._status.clutter_text.set_line_wrap(true);
@@ -86,9 +107,16 @@ export default class CornerNoteExtension extends Extension {
         this._fillDraft(this._draft);
         this._setBusy(Boolean(this._saving));
         this._title.clutter_text.connect('activate', () => this._body.grab_key_focus());
-        for (const entry of [this._title, this._body, this._date]) {
+        for (const field of ['title', 'body', 'date']) {
+            const entry = this[`_${field}`];
+            ShellEntry.addContextMenu(entry);
+            entry.clutter_text.connect('key-focus-in', () => {
+                this._focusedField = field;
+            });
             entry.clutter_text.connect('text-changed', () => {
                 this._draft = this._readDraft();
+                if (field === 'body')
+                    this._queueCursorScroll();
             });
             entry.clutter_text.connect('key-press-event', (_actor, event) => {
                 const symbol = event.get_key_symbol();
@@ -104,10 +132,16 @@ export default class CornerNoteExtension extends Extension {
                 return Clutter.EVENT_PROPAGATE;
             });
         }
+        text.connect('cursor-changed', () => this._queueCursorScroll());
+        text.connect('notify::allocation', () => this._queueCursorScroll());
         this._indicator.menu.connect('open-state-changed', (_menu, open) => {
             if (open) {
-                this._title.grab_key_focus();
+                this[`_${this._focusedField ?? 'title'}`].grab_key_focus();
+                this._queueCursorScroll();
                 this._refreshStatus();
+            } else {
+                for (const entry of [this._title, this._body, this._date])
+                    entry.menu.close();
             }
         });
         Main.panel.addToStatusArea(this.uuid, this._indicator);
@@ -128,8 +162,31 @@ export default class CornerNoteExtension extends Extension {
         this._save.reactive = !busy;
         this._save.can_focus = !busy;
         this._save.label = busy ? 'Saving…' : 'Save note';
-        for (const entry of [this._title, this._body, this._date])
+        for (const entry of [this._title, this._body, this._date]) {
+            if (busy)
+                entry.menu?.close();
+            entry.reactive = !busy;
             entry.clutter_text.set_editable(!busy);
+        }
+    }
+
+    _queueCursorScroll() {
+        if (this._disabling || this._cursorLater || !this._indicator)
+            return;
+        // Wait for wrapping and allocation before measuring a pasted/typed line.
+        this._cursorLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._cursorLater = 0;
+            if (this._disabling || !this._body || !this._bodyScroll)
+                return false;
+            const text = this._body.clutter_text;
+            const [valid, , y, height] = text.position_to_coords(text.get_cursor_position());
+            if (valid) {
+                const top = this._body.get_allocation_box().y1 + text.get_allocation_box().y1 + y;
+                const adjustment = this._bodyScroll.vadjustment ?? this._bodyScroll.vscroll.adjustment;
+                adjustment.clamp_page(Math.max(0, top - 8), top + height + 8);
+            }
+            return false;
+        });
     }
 
     _message(message, error = false) {
@@ -233,11 +290,19 @@ export default class CornerNoteExtension extends Extension {
             const result = await this._request(['shell', 'submit'], JSON.stringify(draft), true);
             if (typeof result.path !== 'string')
                 throw new Error('Save result is unclear. Check your vault before retrying.');
-            this._draft = emptyDraft();
+            // Clipboard reads can finish after Save was pressed. Never erase
+            // edits that arrived while the submitted snapshot was being saved.
+            const unchanged = Object.keys(draft).every(key => this._draft[key] === draft[key]);
+            if (unchanged) {
+                this._draft = emptyDraft();
+                this._focusedField = 'title';
+            }
             if (this._indicator) {
-                this._fillDraft(this._draft);
-                this._message(`Saved to ${result.path}`);
-                this._title.grab_key_focus();
+                if (unchanged) {
+                    this._fillDraft(this._draft);
+                    this._title.grab_key_focus();
+                }
+                this._message(`Saved to ${result.path}${unchanged ? '' : '\nNew edits kept in the draft.'}`);
             }
         } catch (error) {
             this._message(error.message, true);
@@ -262,6 +327,7 @@ export default class CornerNoteExtension extends Extension {
     }
 
     disable() {
+        this._disabling = true;
         this._generation = (this._generation ?? 0) + 1;
         if (this._indicator)
             this._draft = this._readDraft();
@@ -273,10 +339,15 @@ export default class CornerNoteExtension extends Extension {
                 request.cancellable.cancel();
         }
         this._statusPending = null;
+        if (this._cursorLater) {
+            global.compositor.get_laters().remove(this._cursorLater);
+            this._cursorLater = 0;
+        }
         this._indicator?.destroy();
         this._indicator = null;
         this._title = null;
         this._body = null;
+        this._bodyScroll = null;
         this._date = null;
         this._save = null;
         this._status = null;

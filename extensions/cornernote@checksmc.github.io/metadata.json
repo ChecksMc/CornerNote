@@ -4,6 +4,6 @@
   "description": "A quick Markdown note in the top bar, saved to your CornerNote vault.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
   "url": "https://github.com/ChecksMc/Cornernote-for-KDE-Plasma",
-  "version": 1,
+  "version": 2,
   "session-modes": ["user"]
 }
