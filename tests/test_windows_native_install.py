@@ -19,6 +19,8 @@ import sys
 
 import pytest
 
+from windows_install_support import shortcut_launch_arguments
+
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(
@@ -83,12 +85,15 @@ def test_native_install_launch_reinstall_and_uninstall_preserve_user_data(tmp_pa
         assert result.returncode == 0, result.stdout + result.stderr
         return result.stdout.strip()
 
-    def run_setup(startup="keep", msys2=runtime_root):
+    def setup_log():
+        return (tmp_path / "setup.log").read_text(encoding="utf-8-sig", errors="replace")
+
+    def run_setup(startup="keep", msys2=runtime_root, timeout=120):
         return subprocess.run([
             str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
             f"/DIR={repository}", f"/MSYS2ROOT={msys2}", f"/AUTOSTART={startup}",
             f"/LOG={tmp_path / 'setup.log'}",
-        ], env=environment, timeout=120)
+        ], env=environment, timeout=timeout)
 
     def install(startup="keep"):
         if installer == "helper":
@@ -96,7 +101,7 @@ def test_native_install_launch_reinstall_and_uninstall_preserve_user_data(tmp_pa
             run_ps("-File", str(repository / "install-windows.ps1"), "-Msys2Root", str(runtime_root), *switches)
         else:
             result = run_setup(startup)
-            assert result.returncode == 0, (tmp_path / "setup.log").read_text(encoding="utf-8", errors="replace")
+            assert result.returncode == 0, setup_log()
 
     # Query the same special folders as the installer; APPDATA does not
     # redirect GetFolderPath. Backups prevent an opt-in run from losing them.
@@ -107,8 +112,10 @@ def test_native_install_launch_reinstall_and_uninstall_preserve_user_data(tmp_pa
     try:
         if installer == "setup":
             before_invalid = config_path.read_bytes()
-            assert run_setup("invalid").returncode != 0
-            assert run_setup(msys2=tmp_path / "missing-runtime").returncode != 0
+            assert run_setup("invalid", timeout=30).returncode != 0, setup_log()
+            assert "Invalid /AUTOSTART value" in setup_log()
+            assert run_setup(msys2=tmp_path / "missing-runtime", timeout=30).returncode != 0, setup_log()
+            assert r"does not contain ucrt64\bin\python.exe and pythonw.exe" in setup_log()
             assert not (repository / "src" / "main.py").exists()
             assert config_path.read_bytes() == before_invalid
         install("enable")
@@ -120,13 +127,13 @@ def test_native_install_launch_reinstall_and_uninstall_preserve_user_data(tmp_pa
         environment["CORNERNOTE_TEST_SHORTCUT"] = str(shortcuts[0])
         shortcut = json.loads(run_ps("-Command", "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CORNERNOTE_TEST_SHORTCUT); @{ target = $s.TargetPath; arguments = $s.Arguments; directory = $s.WorkingDirectory } | ConvertTo-Json -Compress"))
         assert Path(shortcut["target"]) == runtime_bin / "pythonw.exe"
-        assert shortcut["arguments"] == f'"{bootstrap}" launch'
+        launch_arguments = shortcut_launch_arguments(shortcut["arguments"], bootstrap)
         assert Path(shortcut["directory"]) == repository
 
         # Execute the checked Start-menu target with its literal arguments.
         # launch must start a real GTK daemon and receive show acknowledgement.
         result = subprocess.run(
-            [shortcut["target"], str(bootstrap), "launch"], env=environment,
+            [shortcut["target"], *launch_arguments], env=environment,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
         )
         assert result.returncode == 0, "Windowless launch failed; inspect the captured daemon/bootstrap logs"
@@ -169,7 +176,7 @@ def test_native_install_launch_reinstall_and_uninstall_preserve_user_data(tmp_pa
         if sys.exc_info()[0] is not None:
             for path in (config_dir / "daemon.log", local / "CornerNote" / "cornernote.log", tmp_path / "setup.log", tmp_path / "uninstall.log"):
                 if path.is_file():
-                    print(f"\n{path.name}:\n{path.read_text(encoding='utf-8', errors='replace')[-16000:]}")
+                    print(f"\n{path.name}:\n{path.read_text(encoding='utf-8-sig', errors='replace')[-16000:]}")
         if pid is None and endpoint.exists():
             # Also clean up when launch failed after publishing its endpoint.
             pid = json.loads(endpoint.read_text(encoding="utf-8"))["pid"]

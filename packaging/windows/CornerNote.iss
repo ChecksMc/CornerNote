@@ -151,11 +151,13 @@ begin
   Result := True;
   if (CurPageID = Msys2Page.ID) and not RuntimeIsValid(Msys2Page.Values[0]) then
   begin
-    MsgBox(
+    { /SUPPRESSMSGBOXES does not suppress the plain MsgBox function. }
+    SuppressibleMsgBox(
       'The selected folder does not contain ucrt64\bin\python.exe and pythonw.exe.' + #13#10 +
       'Install the required UCRT64 packages in MSYS2, then select its root folder.',
       mbError,
-      MB_OK);
+      MB_OK,
+      IDOK);
     Result := False;
   end;
 end;

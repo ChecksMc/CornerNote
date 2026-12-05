@@ -3,7 +3,7 @@
 import base64
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -12,7 +12,33 @@ from unittest.mock import patch
 
 import pytest
 
+from windows_install_support import shortcut_launch_arguments
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("shortcut_path", [
+    r"D:\a\_temp\Local & ! ü\CornerNote\bin\cornernote-bootstrap.pyw",
+    "D:/a/_temp/Local & ! ü/CornerNote/bin/cornernote-bootstrap.pyw",
+    r"d:\A\_temp/Local & ! ü\CornerNote/bin\cornernote-bootstrap.pyw",
+])
+def test_native_shortcut_accepts_msys2_and_wscript_path_spellings(shortcut_path):
+    bootstrap = PureWindowsPath("D:/a/_temp/Local & ! ü/CornerNote/bin/cornernote-bootstrap.pyw")
+    assert shortcut_launch_arguments(f'"{shortcut_path}" launch', bootstrap) == [shortcut_path, "launch"]
+
+
+@pytest.mark.parametrize("arguments", [
+    '"D:/other/cornernote-bootstrap.pyw" launch',
+    '"E:/CornerNote/bin/cornernote-bootstrap.pyw" launch',
+    'D:/CornerNote/bin/cornernote-bootstrap.pyw launch',
+    '"D:/CornerNote/bin/cornernote-bootstrap.pyw" toggle',
+    '"D:/CornerNote/bin/cornernote-bootstrap.pyw" LAUNCH',
+    '"D:/CornerNote/bin/cornernote-bootstrap.pyw" launch extra',
+])
+def test_native_shortcut_still_rejects_wrong_targets_commands_or_quoting(arguments):
+    bootstrap = PureWindowsPath("D:/CornerNote/bin/cornernote-bootstrap.pyw")
+    with pytest.raises(AssertionError):
+        shortcut_launch_arguments(arguments, bootstrap)
 
 
 @pytest.mark.parametrize("filename", ["install-windows.ps1", "uninstall-windows.ps1"])
@@ -67,6 +93,16 @@ def test_windows_setup_is_per_user_executable_and_reuses_install_contract():
     assert "{param:MSYS2ROOT|}" in source
     assert "{param:AUTOSTART|keep}" in source
     assert "Invalid /AUTOSTART value" in source
+
+
+def test_windows_setup_validation_dialogs_honor_suppressmsgboxes():
+    source = setup_executable_script()
+    # Inno simulates NextButtonClick during silent installs too. Returning
+    # False exits setup, but an ordinary MsgBox first blocks unattended CI.
+    assert re.search(r"(?<!\w)MsgBox\s*\(", source) is None
+    assert re.search(r"SuppressibleMsgBox\(.*?mbError,\s*MB_OK,\s*IDOK\);", source, re.DOTALL)
+    validation = source.split("function NextButtonClick", 1)[1].split("function PrepareToInstall", 1)[0]
+    assert "Result := False;" in validation
 
 
 @pytest.mark.parametrize("saved,existing,requested,expected", [

@@ -91,6 +91,10 @@ autosave/recovery is the next planned priority after that checkpoint.
 
 ## Fixed
 
+- Windows setup now suppresses its custom invalid-runtime dialog during an
+  unattended installation and exits instead of waiting for an invisible OK
+  click. Native shortcut checks accept equivalent Windows/MSYS2 slash styles;
+  invalid setup options must fail within 30 seconds with the expected reason.
 - Windows runtime checks and installed launchers select `GDK_BACKEND=win32`,
   so an inherited X11/Wayland backend from a shell cannot prevent native launch.
 - Windows path expansion no longer resolves a home/runtime directory for
