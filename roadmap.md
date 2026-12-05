@@ -8,10 +8,11 @@ Keep the release milestones and their order aligned between both documents.
 
 CornerNote currently uses GTK 3 with separate window-management backends for
 layer-shell Wayland, experimental X11 overlays, GNOME normal windows on
-Wayland/X11, and experimental Windows normal windows.
+Wayland/X11, an experimental GNOME Shell top-bar popup, and experimental
+Windows normal windows.
 The Qt port and wider desktop support are related work, but a toolkit change
 alone cannot provide the same overlay behavior on every compositor. GNOME is
-a priority target through its normal-window workflow; Windows now has an
+a priority target through its Shell popup and normal-window workflow; Windows now has an
 experimental host integration alongside Linux desktops and window managers.
 
 - Port the current KDE interface to Qt while preserving the quick-note
@@ -76,6 +77,12 @@ experimental host integration alongside Linux desktops and window managers.
   normal desktop placement, and draft-preserving close/hide. Overlay controls
   are disabled with their values retained. Linux installation accepts GNOME
   and skips the optional layer-shell dependency there.
+- Added an optional GNOME Shell extension targeting Shell 45–51. A top-bar
+  icon opens a native quick-note popup with Markdown, date, Ctrl+Enter save,
+  draft-preserving hide, and a full-editor launcher. A GTK-independent JSON
+  bridge reuses the configured vault and shared note writer. Installation is
+  per-user; isolated interaction/bridge/installer checks pass, while live Shell
+  testing remains pending. Popup drafts do not survive a Shell restart.
 - Added `show` and start-or-show `launch` commands. App-menu and Start-menu
   launchers open the existing note or start the daemon first. Repeated launch
   keeps a visible note open; `toggle` retains its existing behavior.
@@ -93,6 +100,11 @@ experimental host integration alongside Linux desktops and window managers.
   source fixes and need a native rerun. X11 overlays, Hyprland, and other
   untested combinations remain unverified; automated checks do not establish
   native desktop behavior.
+- Windows launchers explicitly choose the Win32 display backend. Setup accepts
+  `/MSYS2ROOT` and `/AUTOSTART=keep|enable|disable` for repeatable unattended
+  testing. CI now runs native install, real GTK launch, reinstall, startup,
+  and removal smoke checks against both the PowerShell helper and built setup;
+  their native runner result remains to be recorded.
 - Added an independent **Start at login / Apply startup** control and
   `corner-note autostart status|enable|disable`. Installed service, XDG entry,
   or Windows Startup changes preserve the running daemon and save preferences

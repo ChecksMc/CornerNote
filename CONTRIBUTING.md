@@ -24,7 +24,26 @@ The output is `dist\windows\CornerNote-Setup.exe`. Windows CI compiles that
 same script, calculates its SHA-256 digest, and uploads both files as the
 `CornerNote-Windows-Installer` artifact. Compiling does not require MSYS2;
 running the resulting setup currently requires the UCRT64 runtime described in
-the README.
+the README. `/MSYS2ROOT=...` and `/AUTOSTART=keep|enable|disable` provide explicit
+runtime and startup choices for unattended setup.
+
+After compilation, Windows CI sets `CORNERNOTE_WINDOWS_INSTALL_TESTS=1` and
+`CORNERNOTE_WINDOWS_SETUP` to run `tests/test_windows_native_install.py`. It
+exercises the real PowerShell installer and setup executable, generated
+shortcuts and command wrappers, a GTK Win32 daemon, reinstallation, startup
+changes, and uninstall. Paths include spaces, Unicode, and command
+metacharacters. The test restores Start-menu/Startup shortcuts afterward but
+the setup variant registers a real uninstall entry: **run it only on a
+disposable Windows test account**. These checks are defined in source; their
+native runner result and manual desktop testing remain pending.
+
+The optional GNOME Shell popup is separate from the GTK frontend. Install it
+with `python3 packaging/gnome/install_extension.py`, log out and back in, then
+enable `cornernote@checksmc.github.io`. It sends JSON drafts over stdin to
+`corner-note shell submit`; `shell status` reports the configured destination.
+Neither action starts the daemon or imports GTK. The extension installer
+records the checkout/interpreter in `bridge.json`; no command shell interprets
+note text. See the [GNOME quick start](README.md#gnome-quick-start).
 
 Run the headless suite with pytest (use the UCRT64 Python on Windows):
 
@@ -38,6 +57,22 @@ temporary directories. It does not connect to the live daemon or modify the
 installed app. User feedback confirms GNOME behavior and Fedora Wayland
 Sway/Niri sessions. The reported Windows CI failures have source fixes;
 native CI rerun and manual testing remain pending.
+
+With Node.js installed, pytest also runs `tests/test_gnome_extension.mjs`,
+loading the real extension with isolated Shell/Gio substitutes. The checks
+cover hide and disable/enable draft retention, asynchronous save success and
+failure, duplicate submission, keyboard actions, and stale status replies.
+They do not render native Shell widgets. Without Node.js this one check skips;
+Python bridge and temporary-directory extension installation tests still run.
+The direct JavaScript command is:
+
+```sh
+node --experimental-vm-modules tests/test_gnome_extension.mjs
+```
+
+GNOME's [extension testing guide](https://gjs.guide/extensions/development/creating.html#testing-the-extension)
+describes nested sessions for native testing. After changing extension code,
+reinstall it and start a fresh Shell session because modules are cached.
 
 GTK integration tests are optional and use a separate test display. They need
 GTK 3, PyGObject, and Cairo, but do not need gtk-layer-shell. Start GTK's
@@ -174,6 +209,17 @@ and custom rules rather than assuming every item was covered by user feedback.
 
 ### GNOME
 
+- Install and enable the top-bar extension on a recorded Shell version
+  (45–51 are implementation targets). Click its note icon; check popup
+  placement, keyboard focus, multiline Enter, copy/paste, scrolling with a long
+  note, Ctrl+Enter save, and Escape/outside-click hide.
+- Use a temporary vault. Save Markdown and Unicode, append with a `.md` title,
+  and check dates including `none`. Make the vault unavailable and verify the
+  draft survives a failed write. Click Save twice and check for one entry.
+- Hide/reopen, lock/unlock, and disable/re-enable with a draft. It should
+  remain available within the same Shell process. Save before logout/restart;
+  popup draft recovery across Shell restarts is not implemented. Verify the
+  full-editor action opens the app without replacing the popup draft.
 - Install, open CornerNote from the app menu with the daemon stopped, and
   launch it again while visible. Confirm both launches show the same draft.
 - Set the `corner-note launch` custom shortcut described in the README. Check
