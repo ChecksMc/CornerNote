@@ -1,0 +1,12 @@
+.cornernote-form {
+    spacing: 10px;
+    padding: 8px 14px;
+    width: 360px;
+}
+
+.cornernote-heading { font-weight: bold; font-size: 1.15em; }
+.cornernote-body { min-height: 150px; }
+.cornernote-body-scroll { height: 180px; }
+.cornernote-actions { spacing: 8px; }
+.cornernote-status { font-size: 0.9em; }
+.cornernote-error { color: #ff938c; }

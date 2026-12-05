@@ -21,6 +21,8 @@ class BundleTests(unittest.TestCase):
         self.assertIn("CornerNote/install.sh", names)
         self.assertIn("CornerNote/src/main.py", names)
         self.assertIn("CornerNote/packaging/windows/CornerNote.iss", names)
+        self.assertIn("CornerNote/packaging/gnome/install_extension.py", names)
+        self.assertIn("CornerNote/extensions/cornernote@checksmc.github.io/extension.js", names)
         for name in names:
             self.assertFalse(name.startswith(("CornerNote/docs/", "CornerNote/tests/")), name)
             self.assertNotIn(Path(name).suffix.lower(), bundle.EXCLUDE_SUFFIXES, name)
