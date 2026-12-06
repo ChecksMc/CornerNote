@@ -13,7 +13,10 @@ On Windows, use the generated MSYS2 UCRT64 launchers from the README setup so
 the DLL and typelib environment is available.
 
 The Windows setup executable is defined in
-`packaging/windows/CornerNote.iss`. Build it with Inno Setup 6 from the
+`packaging/windows/CornerNote.iss`. Its post-install step invokes the same
+PowerShell implementation as the repository-root helper, so changes to
+launcher generation or startup behavior belong in
+`packaging/windows/install.ps1`. Build it with Inno Setup 6 from the
 repository root:
 
 ```powershell
@@ -24,8 +27,14 @@ The output is `dist\windows\CornerNote-Setup.exe`. Windows CI compiles that
 same script, calculates its SHA-256 digest, and uploads both files as the
 `CornerNote-Windows-Installer` artifact. Compiling does not require MSYS2;
 running the resulting setup currently requires the UCRT64 runtime described in
-the README. `/MSYS2ROOT=...` and `/AUTOSTART=keep|enable|disable` provide explicit
-runtime and startup choices for unattended setup.
+the README. The executable does not bundle Python/GTK. `/MSYS2ROOT=...` and
+`/AUTOSTART=keep|enable|disable` provide explicit runtime and startup choices
+for unattended setup.
+
+The Linux repository-root scripts delegate to `packaging/linux/`. Keep package
+manager calls and desktop/session detection there; do not use sudo for the
+user configuration or startup portion of the installer. `--gnome-extension`
+is an explicit optional Linux integration and must remain per-user.
 
 After compilation, Windows CI sets `CORNERNOTE_WINDOWS_INSTALL_TESTS=1` and
 `CORNERNOTE_WINDOWS_SETUP` to run `tests/test_windows_native_install.py`. It

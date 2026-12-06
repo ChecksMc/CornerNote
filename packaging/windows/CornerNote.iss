@@ -1,5 +1,5 @@
 #define MyAppName "CornerNote"
-#define MyAppVersion "2.0.0-rc1"
+#define MyAppVersion "2.1.0-rc1"
 #define MyAppPublisher "ChecksMc"
 #define MyAppURL "https://github.com/ChecksMc/Cornernote-for-KDE-Plasma"
 
@@ -29,7 +29,7 @@ ArchitecturesAllowed=x64compatible
 MinVersion=10.0
 UninstallDisplayName={#MyAppName}
 UninstallFilesDir={app}\uninstall
-VersionInfoVersion=2.0.0.0
+VersionInfoVersion=2.1.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} per-user installer
 VersionInfoCompany={#MyAppPublisher}
@@ -48,6 +48,8 @@ Source: "..\..\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\corner-note"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\install-windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\uninstall-windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\packaging\windows\install.ps1"; DestDir: "{app}\packaging\windows"; Flags: ignoreversion
+Source: "..\..\packaging\windows\uninstall.ps1"; DestDir: "{app}\packaging\windows"; Flags: ignoreversion
 Source: "..\..\src\*"; DestDir: "{app}\src"; Excludes: "__pycache__,*.pyc,*.pyo"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
