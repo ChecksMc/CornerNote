@@ -17,16 +17,23 @@ from updater import UpdateError, check_for_updates, install_update
 def main() -> int:
     """Run updates independently of the daemon, or send its toggle command."""
     parser = argparse.ArgumentParser(prog="corner-note", description="Control and update CornerNote")
-    parser.add_argument("command", nargs="?", choices=("toggle", "show", "launch", "check-update", "update", "autostart"),
+    parser.add_argument("command", nargs="?", choices=("toggle", "show", "launch", "check-update", "update", "autostart", "shell"),
                         default="toggle")
-    parser.add_argument("autostart_action", nargs="?", choices=("status", "enable", "disable"))
+    parser.add_argument("action", nargs="?", help="autostart: status|enable|disable; shell: status|submit")
     args = parser.parse_args()
-    if args.autostart_action is not None and args.command != "autostart":
-        parser.error("startup actions are only valid with the autostart command")
+    if args.command == "shell":
+        if args.action not in (None, "status", "submit"):
+            parser.error("shell actions: status, submit")
+        from shell_bridge import main as shell_main
+        return shell_main(args.action or "status")
+    if args.action is not None and args.command != "autostart":
+        parser.error("actions are only valid with the autostart or shell command")
     if args.command == "autostart":
+        if args.action not in (None, "status", "enable", "disable"):
+            parser.error("autostart actions: status, enable, disable")
         try:
             manager = AutostartManager()
-            action = args.autostart_action or "status"
+            action = args.action or "status"
             if action == "status":
                 status = manager.get_status()
             else:

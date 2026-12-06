@@ -327,4 +327,8 @@ echo "Shortcut command: ${BIN_DIR}/corner-note launch"
 if [[ "${START_AT_LOGIN}" == 1 ]]; then
   echo "If your WM does not process XDG autostart, add ${BIN_DIR}/cornernote-daemon to its startup configuration."
 fi
+if [[ "${GNOME_SESSION}" == 1 ]]; then
+  echo "To add the experimental GNOME top-bar quick-note popup, run:"
+  printf '  python3 %q\n' "${PROJECT_DIR}/packaging/gnome/install_extension.py"
+fi
 echo "Uninstall with: ${PROJECT_DIR}/uninstall.sh"

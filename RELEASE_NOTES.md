@@ -9,13 +9,27 @@ autosave/recovery is the next planned priority after that checkpoint.
 - User-confirmed Fedora Wayland operation on Sway and Niri with the same
   existing installation.
 - GNOME was reported to behave as expected; session type and version were
-  not specified.
+  not specified. The Shell top-bar popup was also confirmed to work; the
+  subsequent input refinements await native retesting.
 - Windows manual testing is pending. The reported native CI failures have
   source fixes and need a native rerun; X11 overlays, Hyprland, and other
   untested targets remain unverified.
 
 ## Added
 
+- An experimental GNOME Shell extension (targets Shell 45–51) with a top-bar
+  note icon and native Markdown quick-note popup. It uses existing vault
+  settings through a GTK-independent JSON bridge, keeps drafts when hidden,
+  supports Ctrl+Enter save and optional dates, and opens the full editor for
+  History/settings. Includes a per-user installer and isolated interaction
+  checks; live Shell verification remains pending. Popup drafts stay in memory
+  and do not survive logout or a Shell restart.
+- Native Windows CI smoke tests for the real PowerShell helper and setup
+  executable: install, shortcuts/wrappers, GTK launch, reinstall, startup
+  changes, uninstall, and retained settings/notes. These require a disposable
+  Windows test account; native results remain pending.
+- `/MSYS2ROOT` and `/AUTOSTART=keep|enable|disable` setup options for unattended
+  Windows installation, including validation of invalid startup choices.
 - A per-user `CornerNote-Setup.exe` for Windows, built with Inno Setup and
   published by Windows CI with a SHA-256 checksum. It installs the application
   into local app data, validates the selected MSYS2 UCRT64 runtime, preserves
@@ -60,6 +74,10 @@ autosave/recovery is the next planned priority after that checkpoint.
 
 ## Changed
 
+- The GNOME popup has a larger, top-aligned writing area, wraps long links,
+  scrolls to the caret, provides native copy/paste menus, and restores the last
+  focused field. Removed the Hide button; Escape, the top-bar icon, and outside
+  clicks still close the popup while retaining the draft.
 - Windows History uses native file-handle validation instead of Unix-only
   directory descriptors. Windows device names and alternate file streams are
   rejected before saving, preserving the draft on invalid destinations.
@@ -73,6 +91,12 @@ autosave/recovery is the next planned priority after that checkpoint.
 
 ## Fixed
 
+- Windows setup now suppresses its custom invalid-runtime dialog during an
+  unattended installation and exits instead of waiting for an invisible OK
+  click. Native shortcut checks accept equivalent Windows/MSYS2 slash styles;
+  invalid setup options must fail within 30 seconds with the expected reason.
+- Windows runtime checks and installed launchers select `GDK_BACKEND=win32`,
+  so an inherited X11/Wayland backend from a shell cannot prevent native launch.
 - Windows path expansion no longer resolves a home/runtime directory for
   unrelated variables. Atomic-save tests compare file identity rather than
   alternate path spellings from MSYS2.

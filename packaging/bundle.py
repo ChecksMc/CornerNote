@@ -23,6 +23,7 @@ INCLUDE = (
     "uninstall.sh",
     "install-windows.ps1",
     "uninstall-windows.ps1",
+    "extensions",
     "src",
     "packaging",
 )

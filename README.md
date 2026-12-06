@@ -11,7 +11,8 @@ Obsidian vault, with a screen-edge overlay where supported.
 ## Features
 
 - **Quick notes across desktops**: a slide-in overlay on layer-shell Wayland,
-  an experimental X11 overlay, or a normal window on GNOME and Windows
+  an experimental X11 overlay, an optional native GNOME top-bar popup, or a
+  normal window on GNOME and Windows
 - **Obsidian Markdown workflows**: save dated notes, append to existing files,
   choose vault folders, or leave the date off
 - **History browser**: search the latest 500 vault notes and read their
@@ -26,8 +27,9 @@ Obsidian vault, with a screen-edge overlay where supported.
   automatic updates, and restore the overlay after suspend/resume
 
 > **Port in progress:** the existing Plasma Wayland integration is preserved.
-> GNOME now has a normal-window integration on Wayland and X11; Windows has an
-> experimental native GTK integration. User feedback confirms GNOME behavior
+> GNOME has an experimental Shell extension with a top-bar quick-note popup,
+> alongside its normal-window integration; Windows has an experimental native
+> GTK integration. User feedback confirms the GNOME normal-window behavior
 > and Fedora Wayland sessions with Sway and Niri. Windows testing and fixes
 > remain in progress. The interface uses GTK 3; the Qt port remains planned. See
 > the [compatibility matrix](#desktop-compatibility).
@@ -60,8 +62,9 @@ windows and do not need gtk-layer-shell.
 
 ## Desktop compatibility
 
-GNOME uses a managed normal window on both Wayland and X11; Windows uses the
-native GTK Win32 backend with a normal window. Other Linux sessions select
+GNOME offers an optional Shell-owned top-bar popup and a managed normal-window
+fallback; Windows uses the native GTK Win32 backend with a normal window.
+Other Linux sessions select
 an overlay or normal window from the actual display and layer-shell
 capabilities. Unknown window managers can use the available backend. Budgie
 keeps overlay behavior, including older sessions with a GNOME compatibility
@@ -70,13 +73,14 @@ token.
 | Desktop / window manager | Display and backend | Behavior | Verification status |
 | --- | --- | --- | --- |
 | GNOME | Normal window; Wayland and X11 integrations implemented | App-menu/shortcut launch, standard window controls, draft-preserving hide | User reports expected behavior; session type and version unspecified |
+| GNOME Shell extension | Native Shell popup; targets Shell 45–51 | Top-bar icon, Markdown quick notes, date, Ctrl+Enter save, full-editor launcher | Basic popup user-confirmed; input refinements pass isolated checks, native retest pending |
 | KDE Plasma 5.x / 6.x with KWin | Wayland, layer-shell | Existing edge overlay, monitor selection, stacking, and hover controls | Previously supported integration; preserved by regression tests |
 | Sway on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Niri |
 | Niri on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Sway |
 | Hyprland and other layer-shell compositors | Wayland, layer-shell | Same overlay requests; compositor policies can differ | Implemented; native session testing pending |
 | Other X11 desktops and WMs, including Xfce, MATE, Cinnamon, LXQt, Budgie, i3, and Openbox | X11 | Experimental edge overlay using window-manager placement and stacking hints | Implemented; native session testing pending |
 | Other Wayland desktops and WMs without layer-shell or its GTK binding | Wayland, normal window | App-menu/shortcut launch; compositor manages the window | Implemented; native session testing pending |
-| Windows with MSYS2 UCRT64 | Win32, normal window | Start-menu launch, native user paths, local command transport | Experimental; reported CI failures addressed in source, native rerun and manual test pending |
+| Windows with MSYS2 UCRT64 | Win32, normal window | Start-menu launch, native user paths, local command transport | Experimental; native installer/launcher CI smoke checks added, native rerun and manual test pending |
 
 The new paths have automated policy, geometry, and fake-window API coverage,
 plus isolated GTK widget tests on Broadway or Xvfb. These checks do not verify
@@ -92,6 +96,53 @@ a native CI rerun and manual testing remain pending. Contributor
 focus, draft-preservation, and desktop-specific checks.
 
 ### GNOME quick start
+
+For the experimental **top-bar quick-note popup**, install CornerNote as below,
+then run from the checkout:
+
+```sh
+python3 packaging/gnome/install_extension.py
+```
+
+Log out and back in so GNOME discovers the new extension, then enable it:
+
+```sh
+gnome-extensions enable cornernote@checksmc.github.io
+```
+
+Click the **note icon in the top bar** to open the Shell-native popup. Enter a
+title, Markdown body, and optional date (`today`, `tomorrow`, or `none`).
+Choose **Save note** or press **Ctrl+Enter** to save using your existing vault
+settings. A title ending in `.md` appends to that file, as in the full editor.
+Errors keep the draft available for retry. **Escape**, clicking the top-bar
+icon again, and clicking outside close the popup and retain the draft. The
+input starts at the top, wraps long links, follows the cursor while scrolling,
+and offers native copy/paste menus. Reopening returns to the last editing
+field. The popup does not need the GTK
+daemon to be running. **Open full editor / settings** opens the normal app for
+History, appearance, vault setup, and other controls; the two editors have
+separate drafts.
+
+This popup belongs to GNOME Shell rather than a layer-shell Wayland surface.
+It targets Shell 45–51 and follows GNOME's menu styling. Native keyboard focus,
+multiline input, and scrolling still need live-session verification. Drafts
+remain in memory across hide and extension disable/enable, including screen
+lock, but **do not survive logout or a Shell restart**. Save before logging
+out or reloading the extension. The popup has no hover tab or edge animation.
+The regular app remains available with or without the extension.
+
+Keep the checkout and Python interpreter in place. The extension installer
+records their absolute paths; rerun it after moving either, or after changing
+the extension's code, then log out and back in. An explicit `CORNERNOTE_CONFIG`
+when installing is recorded for the bridge; otherwise it uses the usual config
+location. To remove the extension while preserving CornerNote and its settings:
+
+```sh
+gnome-extensions disable cornernote@checksmc.github.io
+python3 packaging/gnome/install_extension.py --uninstall
+```
+
+For the **full editor without the extension**, use the normal-window workflow:
 
 Run the [Linux installer](#install-on-linux), then open **CornerNote** from
 the app menu or run `corner-note launch`. Launch starts the daemon if needed
@@ -267,6 +318,24 @@ existing version instead.
 For development checkouts, `install-windows.ps1` remains the underlying setup
 helper and can still be run directly with `-Msys2Root`, `-Autostart`, or
 `-NoAutostart`.
+
+For unattended testing, setup also accepts an explicit runtime and startup
+choice. From PowerShell, wait for setup and check its exit code:
+
+```powershell
+$setup = Start-Process -FilePath '.\CornerNote-Setup.exe' -Wait -PassThru -ArgumentList @(
+  '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+  '/MSYS2ROOT="C:\msys64"', '/AUTOSTART=keep'
+)
+$setup.ExitCode
+```
+
+`/AUTOSTART=enable` and `/AUTOSTART=disable` select an explicit startup choice;
+`keep` preserves it. An invalid runtime or startup option fails setup. Windows
+CI is configured to exercise both the PowerShell helper and setup executable
+through install, real GTK launch, reinstallation, startup changes, and uninstall in an isolated
+test account. Installed launchers explicitly select GTK's Win32 backend even
+when started from a shell with `GDK_BACKEND=x11` or `wayland`.
 
 Settings are in `%APPDATA%\CornerNote\config.json`; local command endpoint
 metadata is in `%LOCALAPPDATA%\CornerNote\cornernote.sock`. Windows IPC uses
@@ -456,6 +525,9 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
   logind/signal adapters with explicit cleanup
 - `src/state.py` — draft buffer and note interaction state machine
 - `src/note_service.py` — shared draft submission and successful-write reset
+- `src/shell_bridge.py` — GTK-independent JSON bridge for the GNOME popup
+- `extensions/cornernote@checksmc.github.io/` — native GNOME top-bar popup
+- `packaging/gnome/install_extension.py` — optional per-user extension setup/removal
 - `src/config.py` — defaults, validation, migrations, and atomic configuration
 - `src/paths.py` — injectable Linux and Windows path providers
 - `src/palette.py` — built-in/custom palettes and optional Plasma/Pywal readers
@@ -522,7 +594,8 @@ first v2.0.0 increment separates window management from the GTK interface,
 adds the experimental X11 backend and managed Wayland fallback, and broadens
 installation beyond KDE. A second increment separates configuration, note
 submission, transport, path policy, and lifecycle adapters from their
-consumers. GNOME now has a managed-window integration, and Windows has
+consumers. GNOME now has a managed-window integration and an experimental
+Shell top-bar popup, and Windows has
 experimental paths, local IPC, and installation. GNOME and Fedora Wayland
 Sway/Niri have user confirmation; Windows fixes and manual testing remain.
 

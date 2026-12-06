@@ -3,7 +3,7 @@
 import base64
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -12,7 +12,33 @@ from unittest.mock import patch
 
 import pytest
 
+from windows_install_support import shortcut_launch_arguments
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("shortcut_path", [
+    r"D:\a\_temp\Local & ! ü\CornerNote\bin\cornernote-bootstrap.pyw",
+    "D:/a/_temp/Local & ! ü/CornerNote/bin/cornernote-bootstrap.pyw",
+    r"d:\A\_temp/Local & ! ü\CornerNote/bin\cornernote-bootstrap.pyw",
+])
+def test_native_shortcut_accepts_msys2_and_wscript_path_spellings(shortcut_path):
+    bootstrap = PureWindowsPath("D:/a/_temp/Local & ! ü/CornerNote/bin/cornernote-bootstrap.pyw")
+    assert shortcut_launch_arguments(f'"{shortcut_path}" launch', bootstrap) == [shortcut_path, "launch"]
+
+
+@pytest.mark.parametrize("arguments", [
+    '"D:/other/cornernote-bootstrap.pyw" launch',
+    '"E:/CornerNote/bin/cornernote-bootstrap.pyw" launch',
+    'D:/CornerNote/bin/cornernote-bootstrap.pyw launch',
+    '"D:/CornerNote/bin/cornernote-bootstrap.pyw" toggle',
+    '"D:/CornerNote/bin/cornernote-bootstrap.pyw" LAUNCH',
+    '"D:/CornerNote/bin/cornernote-bootstrap.pyw" launch extra',
+])
+def test_native_shortcut_still_rejects_wrong_targets_commands_or_quoting(arguments):
+    bootstrap = PureWindowsPath("D:/CornerNote/bin/cornernote-bootstrap.pyw")
+    with pytest.raises(AssertionError):
+        shortcut_launch_arguments(arguments, bootstrap)
 
 
 @pytest.mark.parametrize("filename", ["install-windows.ps1", "uninstall-windows.ps1"])
@@ -64,6 +90,19 @@ def test_windows_setup_is_per_user_executable_and_reuses_install_contract():
     assert "-Msys2Root" in source
     assert "RuntimeIsValid" in source
     assert "CurStep <> ssPostInstall" in source
+    assert "{param:MSYS2ROOT|}" in source
+    assert "{param:AUTOSTART|keep}" in source
+    assert "Invalid /AUTOSTART value" in source
+
+
+def test_windows_setup_validation_dialogs_honor_suppressmsgboxes():
+    source = setup_executable_script()
+    # Inno simulates NextButtonClick during silent installs too. Returning
+    # False exits setup, but an ordinary MsgBox first blocks unattended CI.
+    assert re.search(r"(?<!\w)MsgBox\s*\(", source) is None
+    assert re.search(r"SuppressibleMsgBox\(.*?mbError,\s*MB_OK,\s*IDOK\);", source, re.DOTALL)
+    validation = source.split("function NextButtonClick", 1)[1].split("function PrepareToInstall", 1)[0]
+    assert "Result := False;" in validation
 
 
 @pytest.mark.parametrize("saved,existing,requested,expected", [
@@ -117,7 +156,8 @@ def test_windows_preference_atomic_failure_preserves_config(tmp_path):
     (["toggle"], "corner-note", ["toggle"]),
     (["--daemon"], "src/main.py", []),
 ])
-def test_generated_bootstrap_selects_entrypoint_and_preserves_literal_paths(tmp_path, arguments, target, expected):
+@pytest.mark.parametrize("emulate_windows", [False, True])
+def test_generated_bootstrap_selects_entrypoint_and_preserves_literal_paths(tmp_path, arguments, target, expected, emulate_windows):
     # The installer embeds these paths as base64 JSON, rather than interpolating
     # them as Python or shell source. Test both routing and inherited DLL setup.
     repository = tmp_path / "CornerNote spaces ' & % ! ü"
@@ -135,6 +175,7 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     'dll': os.environ['PYGI_DLL_PATH'], 'path': os.environ['PATH'],
     'typelibs': os.environ['GI_TYPELIB_PATH'],
     'schemas': os.environ['GSETTINGS_SCHEMA_DIR'],
+    'backend': os.environ.get('GDK_BACKEND'),
     'config_override': os.environ.get('CORNERNOTE_CONFIG'),
 }), encoding='utf-8')
 """
@@ -142,13 +183,18 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     (repository / "src/main.py").write_text(entrypoint, encoding="utf-8")
     payload = json.dumps({"repository": str(repository), "ucrt_bin": str(runtime_bin)}).encode()
     source = bootstrap_template().replace("__CORNERNOTE_BOOTSTRAP_CONFIG__", base64.b64encode(payload).decode())
+    if emulate_windows and sys.platform != "win32":
+        # Exercise Win32 backend selection even on Linux; the fake scripts
+        # above deliberately import no GTK or native Windows modules.
+        source = "import sys\nsys.platform = 'win32'\n" + source
     bootstrap = tmp_path / "bootstrap.pyw"
     bootstrap.write_text(source, encoding="utf-8")
     config_override = str(tmp_path / "chosen settings.json")
 
     result = subprocess.run(
         [sys.executable, str(bootstrap), *arguments],
-        env=dict(os.environ, CORNERNOTE_LAUNCH_RESULT=str(output), CORNERNOTE_CONFIG=config_override),
+        env=dict(os.environ, CORNERNOTE_LAUNCH_RESULT=str(output), CORNERNOTE_CONFIG=config_override,
+                 GDK_BACKEND="x11"),
         capture_output=True, text=True, timeout=10,
     )
 
@@ -161,3 +207,4 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     assert Path(launched["typelibs"]) == runtime_bin.parent / "lib/girepository-1.0"
     assert Path(launched["schemas"]) == runtime_bin.parent / "share/glib-2.0/schemas"
     assert launched["config_override"] == config_override
+    assert launched["backend"] == ("win32" if sys.platform == "win32" or emulate_windows else "x11")

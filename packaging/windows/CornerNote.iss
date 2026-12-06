@@ -65,6 +65,7 @@ Filename: "{code:GetPythonwPath}"; \
 var
   Msys2Page: TInputDirWizardPage;
   StartupPage: TInputOptionWizardPage;
+  RequestedStartup: String;
 
 function RuntimeIsValid(Root: String): Boolean;
 begin
@@ -76,6 +77,14 @@ function DetectMsys2Root(): String;
 var
   Candidate: String;
 begin
+  { An explicit command-line root must never fall back to another runtime. }
+  Candidate := ExpandConstant('{param:MSYS2ROOT|}');
+  if Candidate <> '' then
+  begin
+    Result := Candidate;
+    Exit;
+  end;
+
   Candidate := GetPreviousData('Msys2Root', '');
   if RuntimeIsValid(Candidate) then
   begin
@@ -130,6 +139,11 @@ begin
   StartupPage.Add('Enable start at login');
   StartupPage.Add('Disable start at login');
   StartupPage.SelectedValueIndex := 0;
+  RequestedStartup := Lowercase(ExpandConstant('{param:AUTOSTART|keep}'));
+  if RequestedStartup = 'enable' then
+    StartupPage.SelectedValueIndex := 1
+  else if RequestedStartup = 'disable' then
+    StartupPage.SelectedValueIndex := 2;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -137,11 +151,13 @@ begin
   Result := True;
   if (CurPageID = Msys2Page.ID) and not RuntimeIsValid(Msys2Page.Values[0]) then
   begin
-    MsgBox(
+    { /SUPPRESSMSGBOXES does not suppress the plain MsgBox function. }
+    SuppressibleMsgBox(
       'The selected folder does not contain ucrt64\bin\python.exe and pythonw.exe.' + #13#10 +
       'Install the required UCRT64 packages in MSYS2, then select its root folder.',
       mbError,
-      MB_OK);
+      MB_OK,
+      IDOK);
     Result := False;
   end;
 end;
@@ -149,6 +165,12 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if (RequestedStartup <> 'keep') and (RequestedStartup <> 'enable') and
+     (RequestedStartup <> 'disable') then
+  begin
+    Result := 'Invalid /AUTOSTART value. Use keep, enable, or disable.';
+    Exit;
+  end;
   if not RuntimeIsValid(Msys2Page.Values[0]) then
     Result := 'The selected MSYS2 UCRT64 Python runtime is incomplete.';
 end;
