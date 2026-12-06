@@ -90,7 +90,8 @@ try {
     $env:GSETTINGS_SCHEMA_DIR = Join-Path $UcrtRoot 'share\glib-2.0\schemas'
     # A launcher may inherit GDK_BACKEND=x11/wayland from an MSYS2 shell.
     $env:GDK_BACKEND = 'win32'
-    $Probe = 'import sys; assert sys.platform == "win32"; import gi, cairo; gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); from gi.repository import Gtk, Gdk, Gio, GLib, Pango'
+    # Windows PowerShell strips embedded double quotes from native arguments.
+    $Probe = "import sys; assert sys.platform == 'win32'; import gi, cairo; gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0'); from gi.repository import Gtk, Gdk, Gio, GLib, Pango"
     & $PythonExe -c $Probe
     if ($LASTEXITCODE -ne 0) { throw 'The UCRT64 Python GTK 3 dependency check failed.' }
 } catch {

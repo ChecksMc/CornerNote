@@ -197,6 +197,14 @@ begin
   Result := AddBackslash(Msys2Page.Values[0]) + 'ucrt64\bin\pythonw.exe';
 end;
 
+var
+  ConfigurationExitCode: Integer;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := ConfigurationExitCode;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Parameters: String;
@@ -205,6 +213,8 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
 
+  { Post-install exceptions alone can leave Setup reporting success. }
+  ConfigurationExitCode := 1;
   Parameters :=
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     ExpandConstant('{app}\install-windows.ps1') + '" -Msys2Root "' +
@@ -221,4 +231,5 @@ begin
     RaiseException(
       'CornerNote configuration failed with exit code ' + IntToStr(ResultCode) +
       '. Check the MSYS2 UCRT64 packages and run setup again.');
+  ConfigurationExitCode := 0;
 end;

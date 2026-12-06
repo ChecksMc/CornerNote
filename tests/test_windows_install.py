@@ -216,3 +216,10 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     assert Path(launched["schemas"]) == runtime_bin.parent / "share/glib-2.0/schemas"
     assert launched["config_override"] == config_override
     assert launched["backend"] == ("win32" if sys.platform == "win32" or emulate_windows else "x11")
+
+
+def test_dependency_probe_survives_legacy_powershell_argument_passing():
+    script = (ROOT / "packaging/windows/install.ps1").read_text(encoding="utf-8")
+    probe = re.search(r'^\s*\$Probe = "([^"$`\n]+)"$', script, re.MULTILINE)
+    assert probe, "Use single quotes inside the Python passed to python.exe -c"
+    compile(probe[1], "<dependency probe>", "exec")
