@@ -1,8 +1,9 @@
 # Unreleased
 
-Target checkpoint: experimental **v2.0.0rc1** after Windows fixes and testing.
-The candidate is planned, with GTK 3 still in use and the Qt port open. Draft
-autosave/recovery is the next planned priority after that checkpoint.
+Target checkpoint: experimental **v2.1.0rc1** for the installer and portability
+release candidate. GTK 3 is still in use and the Qt port remains open; draft
+tabs and recovery remain the v2.1.0 product milestone after this packaging
+checkpoint.
 
 ## Verification
 
@@ -16,6 +17,17 @@ autosave/recovery is the next planned priority after that checkpoint.
   untested targets remain unverified.
 
 ## Added
+
+- A packaging refactor with small repository-root entry scripts and reusable
+  Linux/Windows implementations under `packaging/`.
+- A Linux installer that detects the distribution, package manager, desktop,
+  and X11/Wayland session; prints required and optional package commands before
+  requesting sudo; and keeps configuration, startup integration, and optional
+  GNOME Shell extension installation in the user's context.
+- A Windows PowerShell installer whose Inno Setup executable invokes the same
+  per-user installation logic. The executable intentionally uses an existing
+  MSYS2 UCRT64 Python/GTK runtime rather than bundling a duplicate native
+  runtime; missing-runtime instructions are shown before any user files change.
 
 - An experimental GNOME Shell extension (targets Shell 45–51) with a top-bar
   note icon and native Markdown quick-note popup. It uses existing vault
@@ -34,7 +46,7 @@ autosave/recovery is the next planned priority after that checkpoint.
   published by Windows CI with a SHA-256 checksum. It installs the application
   into local app data, validates the selected MSYS2 UCRT64 runtime, preserves
   startup preferences, and registers a Windows uninstaller.
-- The first v2.0.0 portability increment separates GTK window management from
+- The first portability increment separates GTK window management from
   session policy and placement. The existing Plasma Wayland overlay remains
   available, and other Linux desktops select a backend from actual display
   and layer-shell capabilities.
@@ -107,7 +119,7 @@ autosave/recovery is the next planned priority after that checkpoint.
 ## Limitations
 
 - The interface still uses GTK 3. The Qt port and verification on additional
-  real desktops and WMs remain open v2.0.0 work.
+  real desktops and WMs remain open work.
 - Windows remains experimental and requires an existing MSYS2 UCRT64 runtime;
   the setup executable is unsigned, and manual verification remains open.
 - Normal windows have no hover tab or slide animation; the desktop

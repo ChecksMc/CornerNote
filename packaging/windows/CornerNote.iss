@@ -1,5 +1,5 @@
 #define MyAppName "CornerNote"
-#define MyAppVersion "2.0.0-rc1"
+#define MyAppVersion "2.1.0-rc1"
 #define MyAppPublisher "ChecksMc"
 #define MyAppURL "https://github.com/ChecksMc/Cornernote-for-KDE-Plasma"
 
@@ -29,7 +29,7 @@ ArchitecturesAllowed=x64compatible
 MinVersion=10.0
 UninstallDisplayName={#MyAppName}
 UninstallFilesDir={app}\uninstall
-VersionInfoVersion=2.0.0.0
+VersionInfoVersion=2.1.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} per-user installer
 VersionInfoCompany={#MyAppPublisher}
@@ -48,6 +48,8 @@ Source: "..\..\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\corner-note"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\install-windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\uninstall-windows.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\packaging\windows\install.ps1"; DestDir: "{app}\packaging\windows"; Flags: ignoreversion
+Source: "..\..\packaging\windows\uninstall.ps1"; DestDir: "{app}\packaging\windows"; Flags: ignoreversion
 Source: "..\..\src\*"; DestDir: "{app}\src"; Excludes: "__pycache__,*.pyc,*.pyo"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -195,6 +197,14 @@ begin
   Result := AddBackslash(Msys2Page.Values[0]) + 'ucrt64\bin\pythonw.exe';
 end;
 
+var
+  ConfigurationExitCode: Integer;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := ConfigurationExitCode;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Parameters: String;
@@ -203,6 +213,8 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
 
+  { Post-install exceptions alone can leave Setup reporting success. }
+  ConfigurationExitCode := 1;
   Parameters :=
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     ExpandConstant('{app}\install-windows.ps1') + '" -Msys2Root "' +
@@ -219,4 +231,5 @@ begin
     RaiseException(
       'CornerNote configuration failed with exit code ' + IntToStr(ResultCode) +
       '. Check the MSYS2 UCRT64 packages and run setup again.');
+  ConfigurationExitCode := 0;
 end;

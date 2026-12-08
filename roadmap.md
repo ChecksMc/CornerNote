@@ -111,14 +111,22 @@ experimental host integration alongside Linux desktops and window managers.
   for reinstalls. Linux `--no-autostart`/`--autostart` and Windows
   `-NoAutostart`/`-Autostart` provide explicit installer choices.
 
-### Experimental v2.0.0rc1 checkpoint — planned
+### Experimental v2.1.0rc1 checkpoint — installer and portability release candidate
 
-- Resolve the Windows failures and record Windows test results before
-  preparing the planned experimental release candidate.
 - Keep the candidate's GTK implementation explicit. The Qt interface port is
   still open; this checkpoint does not complete that part of the v2.0.0 goal.
-- After the candidate, prioritize local draft autosave and recovery from the
-  v2.1.0 milestone. Preserve explicit Submit behavior for vault writes.
+- Refactor Linux and Windows installation around reusable implementations under
+  `packaging/`, while keeping small repository-root entry scripts for users.
+- Let the Linux installer detect the distribution, desktop, and display type;
+  show required package commands before using sudo; keep user configuration,
+  startup integration, and the optional GNOME Shell extension unprivileged.
+- Make the PowerShell helper and the Inno Setup executable call the same
+  per-user installation logic. The setup executable intentionally validates an
+  existing MSYS2 UCRT64 Python/GTK runtime instead of bundling a second native
+  runtime into every release.
+- Treat this as a packaging/release checkpoint. The v2.1.0 product milestone
+  below remains draft tabs and recovery, with explicit Submit behavior retained
+  for vault writes.
 
 ## v2.1.0 — Draft tabs and recovery
 

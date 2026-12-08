@@ -46,9 +46,14 @@ Obsidian vault, with a screen-edge overlay where supported.
   the layer-shell protocol
 - An Obsidian vault writable by your user
 
-`install.sh` detects APT, DNF, Pacman, or Zypper and installs missing system
-dependencies with that package manager (using `sudo` when needed). On systems
-with other package managers, install the equivalent packages manually first.
+`install.sh` detects the distribution, package manager, desktop, and X11 or
+Wayland session. It supports APT, DNF, rpm-ostree, Pacman, and Zypper. Missing
+required packages are clearly separated from optional `gtk-layer-shell`; the
+exact command is printed before `sudo` is requested. Administrator access is
+needed only because the package manager writes system locations such as `/usr`.
+Configuration, launchers, login startup, and the optional GNOME Shell
+extension are always written as the current user. On systems with other
+package managers, install the equivalent packages manually first.
 To install the core dependencies manually on Fedora:
 
 ```sh
@@ -237,10 +242,20 @@ cd Cornernote-for-KDE-Plasma
 A shallow clone (`--depth 1`) skips old revisions of the README demo GIF and
 still works with the built-in updater.
 
-The installer installs missing dependencies when it recognizes your package
-manager, creates a user-level launcher, and preserves existing settings. It
-copies `config.example.json` to `~/.config/cornernote/config.json` only if no
-config exists.
+The installer prints numbered progress steps, installs missing dependencies
+when it recognizes your package manager, creates a user-level launcher, and
+preserves existing settings. It copies `config.example.json` to
+`~/.config/cornernote/config.json` only if no config exists. On GNOME, the
+normal-window integration is installed by default; the optional Shell popup is
+installed explicitly with:
+
+```sh
+./install.sh --gnome-extension
+```
+
+Use `./install.sh --no-gnome-extension` to make the opt-out explicit. The
+extension is installed in the current user's data directory and is not enabled
+automatically; follow the [GNOME quick start](#gnome-quick-start) to enable it.
 
 When login startup is enabled, it uses a systemd user service when `graphical-session.target` is active
 and the user manager has the current display environment, including an
@@ -275,7 +290,10 @@ The setup is per-user, needs no administrator access, installs CornerNote under
 `%LOCALAPPDATA%\Programs\CornerNote`, and registers a normal entry in
 **Settings → Apps → Installed apps**.
 
-The executable currently packages CornerNote itself, but not the GTK runtime.
+The executable packages CornerNote itself, but intentionally does not bundle
+Python, GTK, and PyGObject. Those native MSYS2 components are a separate,
+architecture-specific runtime; bundling them would substantially increase the
+installer size and create a second runtime that must be patched independently.
 Install [MSYS2](https://www.msys2.org/), open its **UCRT64** terminal, and
 update with `pacman -Syu` (reopen the terminal and repeat if requested). Then
 install the GTK 3 Python runtime:
@@ -295,7 +313,8 @@ Setup asks for the MSYS2 root, normally `C:\msys64`, and validates
 enable, or disable login startup. The default preserves an earlier choice and
 keeps startup disabled on a fresh Windows installation.
 
-The installer checks the existing runtime, preserves settings, and creates a
+The PowerShell helper and the setup executable invoke the same implementation
+under `packaging/windows/`. The installer checks the existing runtime, preserves settings, and creates a
 **CornerNote** Start-menu shortcut. It also creates command wrappers under
 `%LOCALAPPDATA%\CornerNote\bin` without changing PATH. Open the Start-menu
 shortcut to start and show the note, or use PowerShell:
@@ -315,9 +334,10 @@ replaced download. Executable installations contain no Git metadata, so the
 built-in Git updater is unavailable; install a newer setup executable over the
 existing version instead.
 
-For development checkouts, `install-windows.ps1` remains the underlying setup
-helper and can still be run directly with `-Msys2Root`, `-Autostart`, or
-`-NoAutostart`.
+For development checkouts, the repository-root `install-windows.ps1` remains
+the stable entry point and can be run directly with `-Msys2Root`, `-Autostart`,
+or `-NoAutostart`; the supporting implementation lives under
+`packaging/windows/`.
 
 For unattended testing, setup also accepts an explicit runtime and startup
 choice. From PowerShell, wait for setup and check its exit code:
@@ -548,9 +568,10 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 - `src/updater.py` — Git upstream checks and fast-forward-only source updates
 - `src/update_view.py` — manual update controls and opt-in automatic installation
 - `corner-note` — IPC command-line client and standalone update commands
-- `install.sh` — multi-distro dependency and user installation
-- `uninstall.sh` — removes startup entries and launchers, optionally config
-- `install-windows.ps1`, `uninstall-windows.ps1` — per-user Windows setup/removal
+- `install.sh`, `uninstall.sh` — small Linux entry points
+- `packaging/linux/` — multi-distro dependency, user installation, and removal
+- `install-windows.ps1`, `uninstall-windows.ps1` — small Windows entry points
+- `packaging/windows/` — shared PowerShell setup/removal and Inno configuration
 - `packaging/bundle.py` — builds a distributable `CornerNote.zip` (sources
   only; no docs media)
 
@@ -599,9 +620,10 @@ Shell top-bar popup, and Windows has
 experimental paths, local IPC, and installation. GNOME and Fedora Wayland
 Sway/Niri have user confirmation; Windows fixes and manual testing remain.
 
-The next planned checkpoint is experimental **v2.0.0rc1**, after the Windows
-fixes and testing. It will still use GTK 3; the Qt goal remains open. Draft
-autosave and recovery are the next priority after that checkpoint.
+The next planned checkpoint is experimental **v2.1.0rc1**, covering the shared
+installer/release packaging and portability work. It will still use GTK 3; the
+Qt goal remains open. Draft tabs, autosave, and recovery remain the v2.1.0
+product milestone after this packaging checkpoint.
 
 - **v2.0.0 — Qt and cross-desktop foundations:** port the current KDE interface
   to Qt, separate desktop/compositor-specific behavior from the core app, and
