@@ -19,6 +19,11 @@ class BundleTests(unittest.TestCase):
             with ZipFile(output) as archive:
                 names = archive.namelist()
         self.assertIn("CornerNote/install.sh", names)
+        self.assertIn("CornerNote/uninstall.sh", names)
+        self.assertIn("CornerNote/install-windows.ps1", names)
+        self.assertIn("CornerNote/packaging/linux/install.sh", names)
+        self.assertIn("CornerNote/packaging/windows/install.ps1", names)
+        self.assertIn("CornerNote/packaging/windows/uninstall.ps1", names)
         self.assertIn("CornerNote/src/main.py", names)
         self.assertIn("CornerNote/packaging/windows/CornerNote.iss", names)
         self.assertIn("CornerNote/packaging/gnome/install_extension.py", names)

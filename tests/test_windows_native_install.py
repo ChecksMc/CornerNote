@@ -46,6 +46,7 @@ def test_native_install_launch_reinstall_and_uninstall_preserve_user_data(tmp_pa
         for filename in ("corner-note", "config.example.json", "install-windows.ps1", "uninstall-windows.ps1"):
             shutil.copy2(ROOT / filename, repository / filename)
         shutil.copytree(ROOT / "src", repository / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(ROOT / "packaging/windows", repository / "packaging/windows")
 
     roaming = tmp_path / "Roaming & %PATH% ! ü"
     # The bootstrap preserves literal percent pairs in the source/config

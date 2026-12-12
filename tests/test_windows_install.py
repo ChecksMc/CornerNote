@@ -41,7 +41,10 @@ def test_native_shortcut_still_rejects_wrong_targets_commands_or_quoting(argumen
         shortcut_launch_arguments(arguments, bootstrap)
 
 
-@pytest.mark.parametrize("filename", ["install-windows.ps1", "uninstall-windows.ps1"])
+@pytest.mark.parametrize("filename", [
+    "install-windows.ps1", "uninstall-windows.ps1",
+    "packaging/windows/install.ps1", "packaging/windows/uninstall.ps1",
+])
 def test_powershell_scripts_parse_when_parser_is_available(filename):
     powershell = shutil.which("pwsh") or shutil.which("powershell")
     if powershell is None:
@@ -61,14 +64,14 @@ if ($errors.Count) { $errors | ForEach-Object { Write-Output $_.Message }; exit 
 
 
 def bootstrap_template():
-    source = (ROOT / "install-windows.ps1").read_text(encoding="utf-8")
+    source = (ROOT / "packaging/windows/install.ps1").read_text(encoding="utf-8")
     match = re.search(r"\$Bootstrap = @'\n(.*?)\n'@", source, flags=re.DOTALL)
     assert match is not None, "Installer must provide its Python launcher"
     return match.group(1)
 
 
 def startup_preference_script():
-    source = (ROOT / "install-windows.ps1").read_text(encoding="utf-8")
+    source = (ROOT / "packaging/windows/install.ps1").read_text(encoding="utf-8")
     match = re.search(r"\$StartupPreference = @'\n(.*?)\n'@", source, flags=re.DOTALL)
     assert match is not None, "Installer must provide its executable preference helper"
     return match.group(1)
@@ -80,6 +83,8 @@ def setup_executable_script():
 
 def test_windows_setup_is_per_user_executable_and_reuses_install_contract():
     source = setup_executable_script()
+    assert '#define MyAppVersion "2.1.0-rc1"' in source
+    assert "VersionInfoVersion=2.1.0.0" in source
     assert "PrivilegesRequired=lowest" in source
     assert r"DefaultDirName={localappdata}\Programs\CornerNote" in source
     assert "OutputBaseFilename=CornerNote-Setup" in source
@@ -87,6 +92,9 @@ def test_windows_setup_is_per_user_executable_and_reuses_install_contract():
     assert 'Excludes: "__pycache__,*.pyc,*.pyo"' in source
     assert r"{app}\install-windows.ps1" in source
     assert r"{app}\uninstall-windows.ps1" in source
+    assert r'Source: "..\..\packaging\windows\install.ps1"' in source
+    assert r'Source: "..\..\packaging\windows\uninstall.ps1"' in source
+    assert "ExpandConstant('{app}\\install-windows.ps1')" in source
     assert "-Msys2Root" in source
     assert "RuntimeIsValid" in source
     assert "CurStep <> ssPostInstall" in source
@@ -208,3 +216,10 @@ Path(os.environ['CORNERNOTE_LAUNCH_RESULT']).write_text(json.dumps({
     assert Path(launched["schemas"]) == runtime_bin.parent / "share/glib-2.0/schemas"
     assert launched["config_override"] == config_override
     assert launched["backend"] == ("win32" if sys.platform == "win32" or emulate_windows else "x11")
+
+
+def test_dependency_probe_survives_legacy_powershell_argument_passing():
+    script = (ROOT / "packaging/windows/install.ps1").read_text(encoding="utf-8")
+    probe = re.search(r'^\s*\$Probe = "([^"$`\n]+)"$', script, re.MULTILINE)
+    assert probe, "Use single quotes inside the Python passed to python.exe -c"
+    compile(probe[1], "<dependency probe>", "exec")
