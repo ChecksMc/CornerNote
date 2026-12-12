@@ -98,7 +98,7 @@ focus, draft-preservation, and desktop-specific checks.
 ### GNOME quick start
 
 For the experimental **top-bar quick-note popup**, install CornerNote as below,
-then run from the checkout:
+then run from the checkout with GLib’s `glib-compile-schemas` available:
 
 ```sh
 python3 packaging/gnome/install_extension.py
@@ -117,9 +117,11 @@ settings. A title ending in `.md` appends to that file, as in the full editor.
 Errors keep the draft available for retry. **Escape**, clicking the top-bar
 icon again, and clicking outside close the popup and retain the draft. The
 input starts at the top, wraps long links, follows the cursor while scrolling,
-and offers native copy/paste menus. Reopening returns to the last editing
-field. The popup does not need the GTK
-daemon to be running. **Open full editor / settings** opens the normal app for
+and offers native copy/paste menus. New notes start in the writing area by
+default, and reopening a draft returns to the last editing field.
+**Quick Note Settings** lets you set the popup width, writing area height,
+editor font, and starting field. It is also available in GNOME Extensions.
+The popup does not need the GTK daemon to be running. **Open full editor** opens the normal app for
 History, appearance, vault setup, and other controls; the two editors have
 separate drafts.
 

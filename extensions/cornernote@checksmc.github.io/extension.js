@@ -13,20 +13,25 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as ShellEntry from 'resource:///org/gnome/shell/ui/shellEntry.js';
 
 const NoteEntry = GObject.registerClass(class CornerNoteEntry extends St.Entry {
+    vfunc_get_preferred_height(width) {
+        // Keep all wrapped lines in the scrollable content when space runs out.
+        const [, natural] = super.vfunc_get_preferred_height(width);
+        return [natural, natural];
+    }
+
     vfunc_allocate(box) {
         super.vfunc_allocate(box);
-        // St.Entry centers both actors vertically, even in multiline mode.
-        // Keep the native entry styling and clipboard behavior, but lay out
-        // the text and placeholder from the top of the writing area.
+        // St.Entry normally allocates only a line of text in an empty field.
+        // Fill the editor so its entire writing area can receive clicks.
         const content = this.get_theme_node().get_content_box(box);
-        for (const actor of [this.clutter_text, this.get_hint_actor()]) {
-            if (!actor)
-                continue;
-            const allocation = actor.get_allocation_box();
+        this.clutter_text.allocate(content);
+        const hint = this.get_hint_actor();
+        if (hint?.visible) {
+            const allocation = hint.get_allocation_box();
             const height = allocation.y2 - allocation.y1;
             allocation.y1 = content.y1;
             allocation.y2 = content.y1 + height;
-            actor.allocate(allocation);
+            hint.allocate(allocation);
         }
     }
 });
@@ -57,7 +62,7 @@ export default class CornerNoteExtension extends Extension {
         }));
 
         const section = new PopupMenu.PopupMenuSection();
-        const form = verticalBox({style_class: 'cornernote-form'});
+        const form = this._form = verticalBox({style_class: 'cornernote-form'});
         section.box.add_child(form);
         this._indicator.menu.addMenuItem(section);
         form.add_child(new St.Label({text: 'Quick note', style_class: 'cornernote-heading'}));
@@ -66,7 +71,7 @@ export default class CornerNoteExtension extends Extension {
             accessible_name: 'Note title', can_focus: true, x_expand: true});
         this._body = new NoteEntry({hint_text: 'Write a Markdown note…',
             accessible_name: 'Note body', can_focus: true, x_expand: true,
-            style_class: 'cornernote-body'});
+            style_class: 'cornernote-body', reactive: true, y_expand: true});
         const text = this._body.clutter_text;
         text.set_single_line_mode(false);
         text.set_activatable(false);
@@ -81,7 +86,7 @@ export default class CornerNoteExtension extends Extension {
 
         const scroll = new St.ScrollView({style_class: 'cornernote-body-scroll',
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            x_expand: true});
+            x_expand: true, overlay_scrollbars: true});
         this._bodyScroll = scroll;
         const bodyBox = verticalBox({x_expand: true});
         bodyBox.add_child(this._body);
@@ -102,7 +107,12 @@ export default class CornerNoteExtension extends Extension {
         this._status.clutter_text.set_line_wrap(true);
         form.add_child(this._status);
         this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._indicator.menu.addAction('Open full editor / settings', () => this._openEditor());
+        this._indicator.menu.addAction('Open full editor', () => this._openEditor());
+        this._indicator.menu.addAction('Quick Note Settings', () => this.openPreferences());
+
+        this._settings = this.getSettings();
+        this._settingsChanged = this._settings.connect('changed', () => this._applySettings());
+        this._applySettings();
 
         this._fillDraft(this._draft);
         this._setBusy(Boolean(this._saving));
@@ -111,7 +121,8 @@ export default class CornerNoteExtension extends Extension {
             const entry = this[`_${field}`];
             ShellEntry.addContextMenu(entry);
             entry.clutter_text.connect('key-focus-in', () => {
-                this._focusedField = field;
+                if (!this._restoreFocus)
+                    this._focusedField = field;
             });
             entry.clutter_text.connect('text-changed', () => {
                 this._draft = this._readDraft();
@@ -136,15 +147,26 @@ export default class CornerNoteExtension extends Extension {
         text.connect('notify::allocation', () => this._queueCursorScroll());
         this._indicator.menu.connect('open-state-changed', (_menu, open) => {
             if (open) {
-                this[`_${this._focusedField ?? 'title'}`].grab_key_focus();
+                this._restoreFocus = true;
                 this._queueCursorScroll();
                 this._refreshStatus();
             } else {
+                this._restoreFocus = false;
                 for (const entry of [this._title, this._body, this._date])
                     entry.menu.close();
             }
         });
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+    }
+
+    _applySettings() {
+        const width = this._settings.get_int('popup-width');
+        const height = this._settings.get_int('editor-height');
+        this._form.set_style(`width: ${width}px;`);
+        this._bodyScroll.set_style(`height: ${height}px;`);
+        const font = this._settings.get_boolean('monospace') ? 'font-family: monospace;' : '';
+        this._body.set_style(font);
+        this._queueCursorScroll();
     }
 
     _readDraft() {
@@ -178,6 +200,12 @@ export default class CornerNoteExtension extends Extension {
             this._cursorLater = 0;
             if (this._disabling || !this._body || !this._bodyScroll)
                 return false;
+            // Shell's menu grab and keyboard navigation run after the open signal.
+            if (this._restoreFocus) {
+                this._restoreFocus = false;
+                const firstField = this._settings.get_boolean('focus-editor') ? 'body' : 'title';
+                this[`_${this._focusedField ?? firstField}`].grab_key_focus();
+            }
             const text = this._body.clutter_text;
             const [valid, , y, height] = text.position_to_coords(text.get_cursor_position());
             if (valid) {
@@ -295,12 +323,15 @@ export default class CornerNoteExtension extends Extension {
             const unchanged = Object.keys(draft).every(key => this._draft[key] === draft[key]);
             if (unchanged) {
                 this._draft = emptyDraft();
-                this._focusedField = 'title';
+                this._focusedField = null;
             }
             if (this._indicator) {
                 if (unchanged) {
                     this._fillDraft(this._draft);
-                    this._title.grab_key_focus();
+                    if (this._indicator.menu.isOpen) {
+                        this._restoreFocus = true;
+                        this._queueCursorScroll();
+                    }
                 }
                 this._message(`Saved to ${result.path}${unchanged ? '' : '\nNew edits kept in the draft.'}`);
             }
@@ -339,12 +370,16 @@ export default class CornerNoteExtension extends Extension {
                 request.cancellable.cancel();
         }
         this._statusPending = null;
+        this._settings?.disconnect(this._settingsChanged);
+        this._settings = null;
+        this._restoreFocus = false;
         if (this._cursorLater) {
             global.compositor.get_laters().remove(this._cursorLater);
             this._cursorLater = 0;
         }
         this._indicator?.destroy();
         this._indicator = null;
+        this._form = null;
         this._title = null;
         this._body = null;
         this._bodyScroll = null;
