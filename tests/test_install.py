@@ -22,9 +22,16 @@ class InstallTests(unittest.TestCase):
         self.project = self.root / "checkout with spaces"
         self.project.mkdir()
         (self.project / "src").mkdir()
+        (self.project / "packaging" / "linux").mkdir(parents=True)
+        (self.project / "packaging" / "gnome").mkdir(parents=True)
         for name in ("install.sh", "uninstall.sh", "corner-note",
                      "cornernote.desktop", "config.example.json", "src/main.py"):
             shutil.copy2(ROOT / name, self.project / name)
+        shutil.copy2(ROOT / "packaging/linux/install.sh",
+                     self.project / "packaging/linux/install.sh")
+        shutil.copy2(ROOT / "packaging/gnome/install_extension.py",
+                     self.project / "packaging/gnome/install_extension.py")
+        shutil.copytree(ROOT / "extensions", self.project / "extensions")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         # The restricted PATH prevents a missing stub from reaching a real
@@ -34,6 +41,7 @@ class InstallTests(unittest.TestCase):
         self.write_tool("sudo", 'exec "$@"\n')
         self.write_tool("python3", '''printf 'python %s\\n' "$*" >> "$INSTALL_LOG"
 if [[ "${1:-}" == - ]]; then exec "$INSTALL_TEST_PYTHON" "$@"; fi
+if [[ "${1:-}" == *install_extension.py ]]; then exec "$INSTALL_TEST_PYTHON" "$@"; fi
 case "$*" in
   *GtkLayerShell*) test -f "$LAYER_READY" ;;
   *) test -f "$GTK_READY" ;;
@@ -195,6 +203,18 @@ esac
                     self.assertNotIn("GtkLayerShell", self.commands)
                     self.assertNotIn("apt-get", self.commands)
 
+    def test_gnome_extension_is_explicit_and_runs_as_the_user(self):
+        result = self.run_installer(
+            "--gnome-extension", XDG_CURRENT_DESKTOP="GNOME", XDG_SESSION_DESKTOP="GNOME"
+        )
+        self.assert_installed(result)
+        extension = self.home / "data/gnome-shell/extensions/cornernote@checksmc.github.io"
+        self.assertTrue((extension / "extension.js").exists())
+        bridge = json.loads((extension / "bridge.json").read_text())
+        self.assertEqual(bridge["config_path"], str(self.home / "config/cornernote/config.json"))
+        self.assertIn("install_extension.py", self.commands)
+        self.assertNotIn("sudo", self.commands)
+
     def test_cinnamon_and_bare_wm_x11_are_accepted(self):
         for desktop in ("X-Cinnamon", "i3", ""):
             with self.subTest(desktop=desktop):
@@ -225,6 +245,25 @@ esac
         self.assert_installed(self.run_installer())
         self.assertIn("apt-get install -y python3 python3-gi python3-cairo gir1.2-gtk-3.0", self.commands)
         self.assertNotIn("gtklayershell", self.commands)
+
+    def test_required_package_command_is_shown_before_sudo_and_user_setup_waits(self):
+        Path(self.env["GTK_READY"]).unlink()
+        result = self.run_installer(CORE_INSTALL_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        planned = self.output.index("Planned package command:")
+        sudo = self.output.index("Command that will be run: sudo")
+        self.assertLess(planned, sudo)
+        self.assertIn("administrator access is required", self.output)
+        self.assertFalse((self.home / ".local/bin").exists())
+
+    def test_missing_sudo_reports_manual_required_command_without_user_setup(self):
+        (self.bin / "sudo").unlink()
+        Path(self.env["GTK_READY"]).unlink()
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sudo is not available", self.output)
+        self.assertIn("apt-get install -y python3 python3-gi", self.output)
+        self.assertFalse((self.home / ".local/bin").exists())
 
     def test_other_package_managers_install_explicit_gtk3_dependencies(self):
         package_stub = (self.bin / "apt-get").read_text()
