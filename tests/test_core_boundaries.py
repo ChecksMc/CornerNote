@@ -26,7 +26,7 @@ class BlockHost(importlib.abc.MetaPathFinder):
             raise ImportError('Host import forbidden: ' + fullname)
 sys.meta_path.insert(0, BlockHost())
 for name in (
-    'state', 'config', 'palette', 'paths', 'obsidian', 'note_service',
+    'state', 'draft_store', 'config', 'palette', 'paths', 'obsidian', 'note_service',
     'history', 'markdown_render', 'desktop_contract', 'desktop_policy',
     'host_contract', 'ipc_protocol',
 ):

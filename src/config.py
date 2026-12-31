@@ -156,13 +156,17 @@ def load_config(
 
 def save_config(config: Config, path: str | Path = CONFIG_PATH) -> None:
     """Write settings atomically so a partial write cannot corrupt config.json."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     safe = {key: value for key, value in config.items() if not key.startswith("_")}
-    fd, temporary = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=path.parent)
+    write_json_atomic(Path(path), safe)
+
+
+def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    """Replace a private JSON file only after flushing its complete contents."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(safe, stream, indent=2, ensure_ascii=False)
+            json.dump(data, stream, indent=2, ensure_ascii=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())

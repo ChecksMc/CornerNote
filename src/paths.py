@@ -20,6 +20,11 @@ class PathProvider(Protocol):
         """Return the platform's default CornerNote configuration file."""
         ...
 
+    @property
+    def state_dir(self) -> Path:
+        """Return the local, persistent per-user application state directory."""
+        ...
+
     def expand(self, value: str) -> str:
         """Expand a configured path according to this platform's conventions."""
         ...
@@ -35,6 +40,11 @@ class LinuxPaths:
             / "cornernote"
             / "config.json"
         )
+
+    @property
+    def state_dir(self) -> Path:
+        root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+        return Path(root) / "cornernote"
 
     def expand(self, value: str) -> str:
         if "${XDG_RUNTIME_DIR}" in value and not os.environ.get("XDG_RUNTIME_DIR"):
@@ -63,6 +73,10 @@ class WindowsPaths:
         local = os.environ.get("LOCALAPPDATA")
         root = Path(local) if local else self.home / "AppData" / "Local"
         return root / "CornerNote"
+
+    @property
+    def state_dir(self) -> Path:
+        return self.runtime_dir
 
     def expand(self, value: str) -> str:
         """Expand Windows/Python path notation without requiring Unix user IDs."""

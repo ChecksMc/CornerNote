@@ -153,8 +153,8 @@ class UpdatePanel(Gtk.Box):
         self.restart_required = not bool(error)
         self.check_button.set_sensitive(bool(error))
         message = error or (
-            "Update installed. Save your draft, then restart CornerNote "
-            "to use the new version."
+            "Update installed. Restart CornerNote to use the new version. "
+            "Open drafts will be restored from local storage."
         )
         self.status.set_text(message)
         self.notify(message)

@@ -94,7 +94,7 @@ jobs:
           tests/test_launcher.py tests/test_runtime.py tests/test_windows_install.py
           tests/test_autostart.py tests/test_autostart_cli.py
           tests/test_windows_ipc.py tests/test_windows_glib.py
-          tests/test_windows_notes.py
+          tests/test_windows_notes.py tests/test_draft_store.py tests/test_note_service.py
           tests/test_windows_history.py
           tests/test_markdown_render.py tests/test_update_cli.py
       - name: Build Windows installer executable

@@ -120,7 +120,16 @@ window, .corner-note-root {{ background-color: {palette['background']}; color: {
 .cn-date, .cn-time {{ color: {palette['muted']}; font-size: {max(8, size - 2)}px; }}
 .cn-separator {{ background-color: {palette['accent']}; min-height: 2px; }}
 .cn-title, .cn-date-entry, entry, entry text {{ color: {palette['foreground']}; background-color: {palette['card']}; border: 2px solid {palette['muted']}; border-radius: 0; box-shadow: none; padding: 5px; caret-color: {palette['accent']}; }}
+.cn-title, .cn-date-entry {{ min-height: 20px; padding: 3px 5px; }}
 .cn-title {{ font-weight: bold; font-size: {size + 2}px; }}
+.cn-drafts header {{ background-color: {palette['card']}; border: 0; padding: 0; }}
+.cn-drafts tab {{ min-height: 22px; padding: 1px 7px; margin: 0;
+  background-color: {palette['card']}; border: none; box-shadow: none; }}
+.cn-drafts tab label {{ color: {palette['foreground']}; }}
+.cn-drafts tab:checked {{ background-color: {palette['background']};
+  box-shadow: inset 0 -2px {palette['accent']}; }}
+.cn-drafts tab:checked label {{ color: {palette['accent']}; font-weight: bold; }}
+.corner-note-root .cn-drafts button {{ min-width: 20px; min-height: 20px; padding: 0 3px; }}
 .cn-content, .cn-content text, textview, textview text {{ color: {palette['foreground']}; background-color: {palette['card']}; caret-color: {palette['accent']}; }}
 {_button_css(".corner-note-root button", palette)}
 .cn-folder, .cn-folder menu, .cn-folder menuitem {{ color: {palette['foreground']}; background-color: {palette['card']}; }}

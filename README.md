@@ -7,6 +7,7 @@ Obsidian vault, with a screen-edge overlay where supported.
 ![license](https://img.shields.io/github/license/ChecksMc/Cornernote-for-KDE-Plasma)
 ![platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20experimental-blue)
 
+CornerNote includes both human-written and AI-generated code.
 
 ## Features
 
@@ -15,6 +16,8 @@ Obsidian vault, with a screen-edge overlay where supported.
   normal window on GNOME and Windows
 - **Obsidian Markdown workflows**: save dated notes, append to existing files,
   choose vault folders, or leave the date off
+- **Draft tabs and recovery**: switch between unfinished notes, keep each
+  draft's submission options, and restore open tabs after a restart
 - **History browser**: search the latest 500 vault notes and read their
   formatted contents without leaving the overlay
 - **Markdown editing and preview**: format headings, bold, italic, and
@@ -157,8 +160,8 @@ the app menu or run `corner-note launch`. Launch starts the daemon if needed
 and shows the note; launching an already-open note keeps it visible. Closing
 the window hides it and preserves its draft. `corner-note toggle` remains
 available to switch between visible and hidden states while the daemon runs.
-Use the header's **Quit** button to exit the daemon. A nonempty draft prompts
-for confirmation; cancelling keeps the draft and the app open.
+Use **Quit** to exit the daemon and keep your drafts for the next launch.
+If a draft has edits, you can cancel the confirmation to keep editing.
 
 For a global shortcut, open **Settings → Keyboard → View and Customize
 Shortcuts → Custom Shortcuts**, add **CornerNote**, and set its command to
@@ -196,8 +199,8 @@ A daemon started at login stays hidden until opened. Use the app menu or
 `corner-note launch` to start and show CornerNote. `corner-note show` presents
 an existing daemon's window, and `corner-note toggle` switches its visibility.
 Closing the window hides it, preserves the current draft, and keeps the
-daemon running. The header's **Quit** button exits the daemon, with an inline
-discard confirmation when the draft is nonempty. Cancelling preserves it.
+daemon running. The header's **Quit** button exits the daemon and keeps all tabs
+for the next launch. Cancel the prompt to stay in the editor.
 
 Normal windows have no hover tab or slide animation. The desktop controls
 position, monitor selection, and stacking, so the corresponding settings are
@@ -424,18 +427,16 @@ operation. It never forces a reset and does not edit settings or vault files
 outside the checkout. ZIP installations cannot use the built-in updater;
 download the latest source and rerun `install.sh`, or switch to a Git clone.
 
-After installing an update, CornerNote keeps running with your current draft.
-To use the new version, save your note, then restart the daemon. On Linux with
-systemd:
+An update leaves the running daemon open. Before restarting an older version
+that predates draft recovery, submit any notes you want to keep. On Linux
+with systemd, restart with:
 
 ```sh
 systemctl --user restart cornernote
 ```
 
-For login-autostart installations, save your note, then log out and back in.
-On Windows, save your draft, choose **Quit**, and reopen CornerNote from Start.
-Updates never restart the daemon automatically; restarting clears any unsaved
-in-memory draft.
+For login-autostart installations, log out and back in. On Windows, choose
+**Quit** and reopen CornerNote from Start.
 
 ## Use
 
@@ -444,6 +445,11 @@ in-memory draft.
 - Use the app menu or your configured shortcut to open and focus the note.
   `launch` starts it if needed and always shows it; `toggle` alternates the
   forced-open state of a running daemon.
+- **+** or Ctrl+T opens a new draft. Click a tab, press Ctrl+Tab for the next
+  tab, or Ctrl+Shift+Tab for the previous one. These shortcuts work in the
+  full editor. Each tab keeps its title, Markdown, date, folder, and append mode.
+- **×** or Ctrl+W closes the active tab. If it has edits, choose **Discard** or
+  press Y to remove it. **Cancel**, N, and Escape keep it open.
 - Enter in the title field moves focus to the note body.
 - Submit normally to append a dated heading and draft to the configured
   quick-notes file. To append to another Markdown file, enter its path as the
@@ -474,16 +480,35 @@ in-memory draft.
   toggle it again to keep editing. Saving always preserves the Markdown.
   Preview also renders lists, quotes, links, strikethrough, and fenced/inline
   code. Other HTML and unsupported Markdown stay as text.
-- Escape opens an inline discard confirmation. Confirm with Y/Yes or cancel
-  with N/No/Escape.
+- Escape asks before discarding the active draft. From Settings it returns
+  to the editor. On an empty draft it hides the window.
 - The gear button toggles between the editor and settings for the vault,
   filename/date format, timing, tab peek, appearance, and updates. Appearance
   changes are saved with **Apply style**; **Save settings** saves the other
   settings and returns to the editor.
 
-Collapsing an overlay or hiding the window never clears a draft. A draft is
-cleared only after a successful write or a confirmed discard. Write failures
-remain visible in the app and preserve the text for retry.
+### Draft recovery
+
+The full editor restores open tabs and the selected tab at startup. CornerNote
+saves a local snapshot within about half a second of editing and flushes pending
+changes when switching tabs, hiding the window, or quitting. After a crash,
+the most recent keystrokes may be missing. The GNOME top-bar popup keeps its
+own draft in Shell memory.
+
+**Submit** (Ctrl+Enter) writes only the selected draft to the vault. On success
+its tab closes and the next draft is ready to edit. Submitting the last tab
+leaves a fresh editor. A failed submission preserves the draft for retry.
+Closing a draft after confirmation removes it from recovery.
+
+Recovery files contain plain text, including note bodies. Linux uses
+`$XDG_STATE_HOME/cornernote/drafts.json` (normally
+`~/.local/state/cornernote/drafts.json`). Windows uses
+`%LOCALAPPDATA%\CornerNote\drafts.json`. Custom configuration paths get
+separate `drafts-<profile>.json` files in the same state directory.
+If CornerNote cannot read a snapshot, it preserves the file and shows its path
+in the warning tooltip. Move the damaged file aside to keep a copy, then edit
+a draft to retry autosave. If autosave fails, keep the app open until you can
+retry or explicitly submit the affected drafts.
 
 ## Configuration
 
@@ -546,7 +571,9 @@ The hide delay and slide duration are adjustable; defaults are 700 ms and 320 ms
 - `src/session_policy.py` — GNOME session identification for managed windows
 - `src/host_contract.py`, `src/linux_glib.py` — lifecycle interfaces and Linux
   logind/signal adapters with explicit cleanup
-- `src/state.py` — draft buffer and note interaction state machine
+- `src/state.py` — open drafts, tab selection, and note interaction state machine
+- `src/draft_store.py` — local draft snapshots and restart recovery
+- `src/draft_tabs.py` — scrollable GTK tabs and editor selection restoration
 - `src/note_service.py` — shared draft submission and successful-write reset
 - `src/shell_bridge.py` — GTK-independent JSON bridge for the GNOME popup
 - `extensions/cornernote@checksmc.github.io/` — native GNOME top-bar popup

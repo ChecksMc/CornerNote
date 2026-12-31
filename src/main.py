@@ -32,6 +32,8 @@ from runtime import start_server, install_shutdown_signals, watch_suspend_resume
 from desktop import create_backend
 from desktop_contract import BackendFactory
 from host_contract import SleepMonitorFactory, Subscription
+from draft_store import load_drafts, recovery_path, save_drafts
+from draft_tabs import DraftTabs
 from history_view import HistoryPage
 from markdown_render import render_markdown
 from markdown_view import apply_spans, make_view, show_markdown
@@ -56,7 +58,17 @@ class CornerNote(Gtk.Window):
             config_path if config_path is not None
             else os.environ.get("CORNERNOTE_CONFIG", CONFIG_PATH)
         )
-        self.state = NoteState()
+        self.draft_path = recovery_path(self.config_path)
+        self._autosave_source: int | None = None
+        self._drafts_dirty = False
+        self._restoring = True
+        self._recovery_error = ""
+        try:
+            self.state = load_drafts(self.draft_path)
+        except (OSError, ValueError, RecursionError) as exc:
+            self.state = NoteState()
+            self._recovery_error = f"Cannot restore {self.draft_path}: {exc}"
+            print(f"[cornernote] {self._recovery_error}", file=sys.stderr)
         self.pointer_inside = False
         self.dropdown_open = False
         self.file_chooser_open = False
@@ -120,6 +132,12 @@ class CornerNote(Gtk.Window):
         self.page_stack.set_visible_child_name("note")
         self.dialog_box.hide()
         self.status_label.hide()
+        self._display_draft()
+        if self._recovery_error:
+            self._show_status("Recovery unavailable · see details")
+            self.status_label.set_tooltip_text(self._recovery_error)
+        elif any(draft.has_edits() for draft in self.state.drafts):
+            self._show_status("Drafts restored")
         self._watch_theme_files()
         self._clock_source = GLib.timeout_add_seconds(30, self._refresh_clock)
         self.settings_page.update_panel.configure(self.config.get("auto_update", False))
@@ -304,22 +322,28 @@ class CornerNote(Gtk.Window):
         header.pack_end(self.history_button, False, False, 2)
         if not self.desktop.selection.capabilities.edge_overlay:
             quit_button = Gtk.Button(label="Quit")
-            quit_button.set_tooltip_text("Quit CornerNote; confirm before discarding a draft")
+            quit_button.set_tooltip_text("Keep drafts locally and quit CornerNote")
             quit_button.connect("clicked", lambda *_: self._request_quit())
             header.pack_end(quit_button, False, False, 2)
         return header
 
     def _build_note_page(self) -> Gtk.Box:
         """Build the draft editor and its submission controls."""
-        note_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        note_page = self.editor_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        page.pack_start(note_page, True, True, 0)
 
+        self.draft_tabs = DraftTabs(
+            self.state, self._switch_draft, self._new_draft, self._close_draft,
+        )
+        note_page.pack_start(self.draft_tabs, False, False, 0)
         self.title_entry = Gtk.Entry()
         self.title_entry.set_width_chars(1)
         self.title_entry.set_placeholder_text("Title…  (Enter for body)")
         self.title_entry.get_style_context().add_class("cn-title")
         self.title_entry.connect("activate", self._on_title_enter)
         self.title_entry.connect("changed", self._on_title_changed)
-        note_page.pack_start(self.title_entry, False, False, 3)
+        note_page.pack_start(self.title_entry, False, False, 0)
 
         formatting = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         for label, tooltip, action in (
@@ -364,8 +388,10 @@ class CornerNote(Gtk.Window):
         preview_scroll.set_min_content_height(60)
         preview_scroll.add(self.preview_view)
         self.body_stack.add_named(preview_scroll, "preview")
-        note_page.pack_start(self.body_stack, True, True, 2)
+        note_page.pack_start(self.body_stack, True, True, 0)
 
+        self.submission_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        note_page.pack_start(self.submission_box, False, False, 0)
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.date_mode_combo = Gtk.ComboBoxText()
         self.date_mode_combo.append("date", "Date")
@@ -389,7 +415,7 @@ class CornerNote(Gtk.Window):
         self.folder_combo.connect("changed", self._sync_draft)
         self.folder_combo.connect("notify::popup-shown", self._on_folder_popup)
         controls.pack_start(self.folder_combo, False, False, 0)
-        note_page.pack_start(controls, False, False, 1)
+        self.submission_box.pack_start(controls, False, False, 1)
 
         append_options = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.append_mode_check = Gtk.CheckButton(label="Append mode")
@@ -398,7 +424,7 @@ class CornerNote(Gtk.Window):
         )
         self.append_mode_check.connect("toggled", self._on_append_checkbox_toggled)
         append_options.pack_start(self.append_mode_check, False, False, 0)
-        note_page.pack_start(append_options, False, False, 0)
+        self.submission_box.pack_start(append_options, False, False, 0)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.status_label = Gtk.Label(xalign=0)
@@ -409,20 +435,20 @@ class CornerNote(Gtk.Window):
         self.save_button.get_style_context().add_class("cn-save")
         self.save_button.connect("clicked", lambda *_: self.commit_note())
         footer.pack_end(self.save_button, False, False, 0)
-        note_page.pack_start(footer, False, False, 0)
+        self.submission_box.pack_start(footer, False, False, 0)
 
         self.dialog_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.dialog_box.get_style_context().add_class("cn-dialog")
         self.discard_prompt_label = Gtk.Label(label="Discard draft?")
         self.dialog_box.pack_start(self.discard_prompt_label, True, True, 2)
-        self.discard_yes = Gtk.Button(label="[ Yes ]")
-        no = Gtk.Button(label="[ No ]")
+        self.discard_yes = Gtk.Button()
+        self.discard_no = Gtk.Button(label="Cancel")
         self.discard_yes.connect("clicked", lambda *_: self._resolve_discard(True))
-        no.connect("clicked", lambda *_: self._resolve_discard(False))
-        self.dialog_box.pack_end(no, False, False, 0)
+        self.discard_no.connect("clicked", lambda *_: self._resolve_discard(False))
+        self.dialog_box.pack_end(self.discard_no, False, False, 0)
         self.dialog_box.pack_end(self.discard_yes, False, False, 0)
-        note_page.pack_start(self.dialog_box, False, False, 0)
-        return note_page
+        page.pack_start(self.dialog_box, False, False, 0)
+        return page
 
     def _show_settings(self) -> None:
         """Populate setting controls from the active configuration."""
@@ -435,6 +461,8 @@ class CornerNote(Gtk.Window):
 
     def _toggle_settings(self) -> None:
         """Switch between settings and the note editor from the header button."""
+        if self.state.mode == Mode.DISCARD_CONFIRM:
+            return
         if self.page_stack.get_visible_child_name() == "settings":
             self._show_note_page()
         else:
@@ -609,6 +637,8 @@ class CornerNote(Gtk.Window):
 
     def _sync_draft(self, *_args: Any) -> None:
         """Copy the editable GTK controls into persistent in-memory state."""
+        if self._restoring:
+            return
         draft = self.state.draft
         draft.title = self.title_entry.get_text()
         start, end = self.content_buffer.get_bounds()
@@ -618,7 +648,39 @@ class CornerNote(Gtk.Window):
         draft.append_mode = (
             self.append_mode_check.get_active() or self._is_filepath_title(draft.title)
         )
-        self.status_label.hide()
+        self.draft_tabs.rename(self.state.active_index, draft)
+        if not self._recovery_error:
+            self.status_label.hide()
+        self._drafts_dirty = True
+        # Coalesce keystrokes without postponing recovery during continuous typing.
+        if self._autosave_source is None:
+            self._autosave_source = GLib.timeout_add(500, self._autosave)
+
+    def _autosave(self) -> bool:
+        self._autosave_source = None
+        self._flush_drafts()
+        return GLib.SOURCE_REMOVE
+
+    def _flush_drafts(self) -> bool:
+        """Flush pending edits, keeping the previous snapshot on any write error."""
+        if self._autosave_source is not None:
+            GLib.source_remove(self._autosave_source)
+            self._autosave_source = None
+        if not self._drafts_dirty:
+            return True
+        try:
+            if self._recovery_error and self.draft_path.exists():
+                raise ValueError(self._recovery_error)
+            save_drafts(self.draft_path, self.state)
+        except (OSError, ValueError) as exc:
+            self._show_status("Drafts not autosaved")
+            self.status_label.set_tooltip_text(str(exc))
+            print(f"[cornernote] draft recovery failed: {exc}", file=sys.stderr)
+            return False
+        self._drafts_dirty = False
+        self._recovery_error = ""
+        self.status_label.set_tooltip_text(None)
+        return True
 
     def _is_filepath_title(self, title: str) -> bool:
         """Recognize Markdown file paths entered in the title field."""
@@ -629,6 +691,8 @@ class CornerNote(Gtk.Window):
 
     def _on_title_changed(self, _entry: Gtk.Entry) -> None:
         """Automatically enable append mode when the title is a Markdown path."""
+        if self._restoring:
+            return
         is_filepath = self._is_filepath_title(self.title_entry.get_text())
         if is_filepath:
             self._set_append_mode(True)
@@ -651,6 +715,8 @@ class CornerNote(Gtk.Window):
 
     def _on_date_mode_changed(self, combo: Gtk.ComboBoxText) -> None:
         """Set the date field to an explicit date or the no-date value."""
+        if self._restoring:
+            return
         no_date = combo.get_active_id() == "none"
         self.date_entry.set_sensitive(not no_date)
         expected = "none" if no_date else "today"
@@ -661,21 +727,87 @@ class CornerNote(Gtk.Window):
 
     def _on_date_entry_changed(self, _entry: Gtk.Entry) -> None:
         """Keep the date selector aligned when users type `none`."""
+        if self._restoring:
+            return
         value = self.date_entry.get_text().strip().casefold()
         expected = "none" if value in ("none", "no date") else "date"
         if self.date_mode_combo.get_active_id() != expected:
             self.date_mode_combo.set_active_id(expected)
         self._sync_draft()
 
-    def _clear_editor(self) -> None:
-        """Clear controls and return submission options to their defaults."""
-        self.title_entry.set_text("")
-        self.content_buffer.set_text("")
-        self.date_mode_combo.set_active_id("date")
-        self.date_entry.set_text("")
-        self.folder_combo.set_active(0)
-        self._set_append_mode(False)
-        self.preview_button.set_active(False)
+    def _display_draft(self) -> None:
+        """Populate the shared controls without writing intermediate values back."""
+        draft = self.state.draft
+        self._restoring = True
+        try:
+            self.draft_tabs.set_current_page(self.state.active_index)
+            self.draft_tabs.rename(self.state.active_index, draft)
+            self._title_was_filepath = self._is_filepath_title(draft.title)
+            self.title_entry.set_text(draft.title)
+            self.content_buffer.set_text(draft.content)
+            self.date_entry.set_text(draft.date_tag)
+            no_date = draft.date_tag.strip().casefold() in ("none", "no date")
+            self.date_mode_combo.set_active_id("none" if no_date else "date")
+            self.date_entry.set_sensitive(not no_date)
+            self.append_mode_check.set_active(draft.append_mode or self._title_was_filepath)
+            folder = draft.folder or "(root)"
+            if folder != "(root)" and folder not in self.available_folders:
+                # A disconnected vault must not silently redirect a recovered note.
+                self.available_folders.append(folder)
+                self.folder_combo.append_text(folder)
+            index = 0 if folder == "(root)" else self.available_folders.index(folder) + 1
+            self.folder_combo.set_active(index)
+            self.draft_tabs.restore(self.content_buffer, self.preview_button)
+        finally:
+            self._restoring = False
+        self.status_label.hide()
+        self._focus_editor()
+
+    def _switch_draft(self, index: int) -> None:
+        if self._restoring or index == self.state.active_index:
+            return
+        self.draft_tabs.remember(
+            self.state.active_index, self.content_buffer, self.preview_button.get_active(),
+        )
+        self.state.select_draft(index)
+        self._display_draft()
+        self._drafts_dirty = True
+        self._flush_drafts()
+
+    def _new_draft(self) -> None:
+        if self.page_stack.get_visible_child_name() != "note" or self.state.mode == Mode.DISCARD_CONFIRM:
+            return
+        self.draft_tabs.remember(
+            self.state.active_index, self.content_buffer, self.preview_button.get_active(),
+        )
+        self.state.new_draft()
+        self.draft_tabs.add_draft(self.state.draft)
+        self._display_draft()
+        self._drafts_dirty = True
+        self._flush_drafts()
+
+    def _cycle_draft(self, step: int) -> None:
+        if self.page_stack.get_visible_child_name() == "note" and self.state.mode != Mode.DISCARD_CONFIRM:
+            index = (self.state.active_index + step) % len(self.state.drafts)
+            self.draft_tabs.set_current_page(index)
+
+    def _close_draft(self) -> None:
+        if self.page_stack.get_visible_child_name() != "note" or self.state.mode == Mode.DISCARD_CONFIRM:
+            return
+        self._open_discard_prompt(close_tab=True)
+
+    def _after_draft_closed(self, index: int, hide: bool) -> None:
+        """Retire the submitted or discarded page and immediately update recovery."""
+        self._restoring = True
+        self.draft_tabs.remove_page(index)
+        if self.draft_tabs.get_n_pages() == 0:
+            self.draft_tabs.add_draft(self.state.draft)
+        for i in range(index, len(self.state.drafts)):
+            self.draft_tabs.rename(i, self.state.drafts[i])
+        self._display_draft()
+        self._drafts_dirty = True
+        if self._flush_drafts() and hide:
+            self.force_close()
 
     def _refresh_markdown(self, *_args: Any) -> None:
         """Style the editable source and update its rendered counterpart."""
@@ -833,6 +965,7 @@ class CornerNote(Gtk.Window):
         """Hide the overlay to its idle tab without changing the draft."""
         if self.dropdown_open:
             return
+        self._flush_drafts()
         self._cancel_collapse()
         self.expanded = False
         self.desktop.set_keyboard_interactivity(False)
@@ -874,6 +1007,15 @@ class CornerNote(Gtk.Window):
             elif key in (Gdk.KEY_n, Gdk.KEY_N, Gdk.KEY_Escape):
                 self._resolve_discard(False)
             return True
+        if control and key in (Gdk.KEY_t, Gdk.KEY_T):
+            self._new_draft()
+            return True
+        if control and key in (Gdk.KEY_w, Gdk.KEY_W):
+            self._close_draft()
+            return True
+        if control and key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
+            self._cycle_draft(-1 if shift else 1)
+            return True
         if control and key in (Gdk.KEY_s, Gdk.KEY_S):
             self._toggle_settings()
             return True
@@ -913,6 +1055,9 @@ class CornerNote(Gtk.Window):
             self._wrap_if_editing("<u>", "</u>")
             return self._body_has_focus()
         if key == Gdk.KEY_Escape:
+            if self.page_stack.get_visible_child_name() == "settings":
+                self._show_note_page()
+                return True
             if self.page_stack.get_visible_child_name() == "history":
                 if not self.history_page.go_back():
                     self._show_note_page()
@@ -928,6 +1073,8 @@ class CornerNote(Gtk.Window):
         control = Gdk.ModifierType.CONTROL_MASK
         shift = Gdk.ModifierType.SHIFT_MASK
         bindings: tuple[tuple[int, Gdk.ModifierType, Any], ...] = (
+            (Gdk.KEY_t, control, self._new_draft),
+            (Gdk.KEY_w, control, self._close_draft),
             (Gdk.KEY_s, control, self._toggle_settings),
             (Gdk.KEY_p, control, self._toggle_preview),
             (Gdk.KEY_h, control, self._toggle_history),
@@ -954,7 +1101,8 @@ class CornerNote(Gtk.Window):
         """Adapt a no-argument action to the GTK accelerator closure signature."""
 
         def activate(*_args: Any) -> bool:
-            callback()
+            if self.state.mode != Mode.DISCARD_CONFIRM:
+                callback()
             return True
 
         return activate
@@ -1074,49 +1222,68 @@ class CornerNote(Gtk.Window):
         if not line.startswith("# "):
             self.content_buffer.insert(line_start, "# ")
 
-    def _open_discard_prompt(self) -> None:
-        """Ask for confirmation before clearing a nonempty draft."""
-        self._sync_draft()
+    def _open_discard_prompt(self, *, close_tab: bool = False) -> None:
+        """Escape retains the existing hide behavior on a single empty editor."""
         if not self.state.ask_discard():
-            self.force_close()
+            if close_tab:
+                index = self.state.active_index
+                self.state.close_draft()
+                self._after_draft_closed(index, hide=False)
+            else:
+                self.force_close()
             return
-        self.discard_prompt_label.set_text(
-            "Discard draft and quit?" if self._quit_pending else "Discard draft?"
-        )
+        self._confirm_action("Discard this draft?", "Discard")
+
+    def _confirm_action(self, question: str, action: str) -> None:
+        self.state.mode = Mode.DISCARD_CONFIRM
+        self.discard_prompt_label.set_text(question)
+        self.discard_yes.set_label(action)
+        self.editor_box.set_sensitive(False)
+        self.submission_box.hide()
         self.dialog_box.show_all()
-        self.discard_yes.grab_focus()
+        self.discard_no.grab_focus()
 
     def _resolve_discard(self, discard: bool) -> None:
-        """Apply the chosen discard response and restore editor focus."""
-        quit_after_discard = discard and self._quit_pending
+        """Confirm only the active tab's removal. Quit retains the entire session."""
+        if self.state.mode != Mode.DISCARD_CONFIRM:
+            return
+        quitting = self._quit_pending
         self._quit_pending = False
-        if discard:
-            self.state.confirm_discard()
-            self._clear_editor()
-            self.force_close()
-        else:
-            self.state.cancel_discard()
-            self._focus_editor()
         self.dialog_box.hide()
-        if quit_after_discard:
-            Gtk.main_quit()
+        self.submission_box.show()
+        self.editor_box.set_sensitive(True)
+        self.state.cancel_discard()
+        if discard and quitting:
+            if self._flush_drafts():
+                Gtk.main_quit()
+            else:
+                self._focus_editor()
+        elif discard:
+            index = self.state.active_index
+            self.state.confirm_discard()
+            self._after_draft_closed(index, hide=self.draft_tabs.get_n_pages() == 1)
+        else:
+            self._focus_editor()
 
     def _request_quit(self) -> None:
-        """Let managed-window users exit the daemon without losing a draft."""
-        self._sync_draft()
-        if not self.state.draft.has_content():
-            Gtk.main_quit()
+        """Keep all open drafts on normal exit, including inactive tabs."""
+        if self.state.mode == Mode.DISCARD_CONFIRM:
+            return
+        if not any(draft.has_edits() for draft in self.state.drafts):
+            if self._flush_drafts():
+                Gtk.main_quit()
             return
         self._quit_pending = True
         self._show_note_page()
         self.force_open()
-        self._open_discard_prompt()
+        self._confirm_action("Keep drafts and quit?", "Quit")
 
     def commit_note(self) -> None:
         """Persist the current draft and clear it only after success."""
-        if self.page_stack.get_visible_child_name() != "note":
+        if self.page_stack.get_visible_child_name() != "note" or self.state.mode == Mode.DISCARD_CONFIRM:
             return
         self._sync_draft()
+        index = self.state.active_index
         try:
             destination = note_service.submit(self.config, self.state)
         except (OSError, ValueError, KeyError) as exc:
@@ -1127,9 +1294,7 @@ class CornerNote(Gtk.Window):
             self._show_status("Nothing to save.")
             return
         print(f"[cornernote] saved {destination}")
-        self._quit_pending = False
-        self._clear_editor()
-        self.force_close()
+        self._after_draft_closed(index, hide=self.draft_tabs.get_n_pages() == 1)
 
     def _show_status(self, message: str) -> None:
         """Show an inline save result in the note footer."""
@@ -1139,16 +1304,15 @@ class CornerNote(Gtk.Window):
     def _on_delete(self, *_args: Any) -> bool:
         """Hide the persistent overlay instead of terminating the daemon."""
         self.state.forced_open = False
-        if self._quit_pending:
-            self._quit_pending = False
-            self.state.cancel_discard()
-            self.dialog_box.hide()
+        if self.state.mode == Mode.DISCARD_CONFIRM:
+            self._resolve_discard(False)
         self.dropdown_open = False
         self.collapse()
         return True
 
     def _on_destroy(self, *_args: Any) -> None:
         """Release frontend timers and host subscriptions with the window."""
+        self._flush_drafts()
         self._cancel_collapse()
         self._stop_animation()
         for attribute in ("theme_refresh_source", "resume_source", "_clock_source"):
