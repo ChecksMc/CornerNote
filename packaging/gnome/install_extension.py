@@ -13,13 +13,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 UUID = "cornernote@checksmc.github.io"
-PAYLOAD = ("extension.js", "stylesheet.css", "metadata.json")
-OWNED_FILES = frozenset((*PAYLOAD, "bridge.json"))
+SCHEMA = "org.gnome.shell.extensions.cornernote.gschema.xml"
+PAYLOAD = ("extension.js", "stylesheet.css", "metadata.json", "prefs.js", f"schemas/{SCHEMA}")
+OWNED_FILES = frozenset(("extension.js", "stylesheet.css", "metadata.json", "prefs.js", "bridge.json"))
+OWNED_SCHEMA_FILES = frozenset((SCHEMA, "gschemas.compiled"))
 
 
 def extension_directory(data_home: str | Path | None = None) -> Path:
@@ -47,7 +50,11 @@ def _check_destination(destination: Path) -> None:
     if not destination.is_dir():
         raise ValueError(f"Extension destination is not a directory: {destination}")
     for path in destination.iterdir():
-        if path.name not in OWNED_FILES or path.is_symlink() or not path.is_file():
+        if path.name == "schemas" and not path.is_symlink() and path.is_dir():
+            for child in path.iterdir():
+                if child.name not in OWNED_SCHEMA_FILES or child.is_symlink() or not child.is_file():
+                    raise ValueError(f"Refusing to remove unrecognized extension content: {child}")
+        elif path.name not in OWNED_FILES or path.is_symlink() or not path.is_file():
             raise ValueError(f"Refusing to remove unrecognized extension content: {path}")
     _metadata(destination / "metadata.json")
 
@@ -83,8 +90,19 @@ def install(
     stage = Path(tempfile.mkdtemp(prefix=f".{UUID}.stage-", dir=destination.parent))
     backup: Path | None = None
     try:
+        schema_dir = stage / "schemas"
+        schema_dir.mkdir()
         for name in PAYLOAD:
             shutil.copyfile(source / name, stage / name)
+        try:
+            subprocess.run(
+                ["glib-compile-schemas", "--strict", str(schema_dir)],
+                check=True, capture_output=True, text=True,
+            )
+        except FileNotFoundError as exc:
+            raise ValueError("Install GLib's glib-compile-schemas tool to set up Quick Note Settings.") from exc
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"Could not compile Quick Note settings: {exc.stderr.strip()}") from exc
         (stage / "bridge.json").write_text(
             json.dumps(command, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

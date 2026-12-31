@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,7 @@ installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
 
 
+@unittest.skipUnless(shutil.which("glib-compile-schemas"), "GLib schema compiler required")
 class GnomeInstallerTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -26,8 +28,11 @@ class GnomeInstallerTests(unittest.TestCase):
         self.root = self.base / "source checkout with spaces"
         self.source = self.root / "extensions" / installer.UUID
         self.source.mkdir(parents=True)
-        for name in ("extension.js", "stylesheet.css"):
+        for name in ("extension.js", "stylesheet.css", "prefs.js"):
             (self.source / name).write_text(f"original {name}", encoding="utf-8")
+        (self.source / "schemas").mkdir()
+        schema = Path("schemas") / installer.SCHEMA
+        shutil.copyfile(ROOT / "extensions" / installer.UUID / schema, self.source / schema)
         (self.source / "metadata.json").write_text(
             json.dumps({"uuid": installer.UUID, "shell-version": ["45"]}), encoding="utf-8"
         )
@@ -40,12 +45,13 @@ class GnomeInstallerTests(unittest.TestCase):
     def install(self, **kwargs):
         return installer.install(self.root, **kwargs)
 
-    def test_installs_payload_and_argv_with_spaces_without_running_commands(self):
+    def test_installs_payload_and_argv_with_spaces(self):
         config = self.base / "notes config" / "config.json"
         with patch.dict(os.environ, {"CORNERNOTE_CONFIG": str(config)}):
             destination = self.install()
         self.assertEqual(destination, self.data / "gnome-shell/extensions" / installer.UUID)
-        self.assertEqual({path.name for path in destination.iterdir()}, installer.OWNED_FILES)
+        self.assertEqual({path.name for path in destination.iterdir()}, installer.OWNED_FILES | {"schemas"})
+        self.assertEqual({path.name for path in (destination / "schemas").iterdir()}, installer.OWNED_SCHEMA_FILES)
         bridge = json.loads((destination / "bridge.json").read_text(encoding="utf-8"))
         self.assertTrue(Path(bridge["command"][0]).is_absolute())
         self.assertEqual(bridge["command"][1], str(self.root / "corner-note"))

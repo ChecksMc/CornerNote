@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.cornernote" path="/org/gnome/shell/extensions/cornernote/">
+    <key name="popup-width" type="i">
+      <range min="300" max="600"/>
+      <default>360</default>
+      <summary>Quick Note popup width</summary>
+    </key>
+    <key name="editor-height" type="i">
+      <range min="120" max="360"/>
+      <default>210</default>
+      <summary>Markdown editor height</summary>
+    </key>
+    <key name="monospace" type="b">
+      <default>false</default>
+      <summary>Use a monospace font in the Markdown editor</summary>
+    </key>
+    <key name="focus-editor" type="b">
+      <default>true</default>
+      <summary>Start in the Markdown editor for new notes</summary>
+    </key>
+  </schema>
+</schemalist>

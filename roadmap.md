@@ -81,8 +81,9 @@ experimental host integration alongside Linux desktops and window managers.
   icon opens a native quick-note popup with Markdown, date, Ctrl+Enter save,
   draft-preserving hide, and a full-editor launcher. A GTK-independent JSON
   bridge reuses the configured vault and shared note writer. Installation is
-  per-user; isolated interaction/bridge/installer checks pass, while live Shell
-  testing remains pending. Popup drafts do not survive a Shell restart.
+  per-user. A headless Shell 50 Wayland session verified multiline input,
+  scrolling, draft retention on hide, and saving with Ctrl+Enter. Popup drafts
+  do not survive a Shell restart.
 - Added `show` and start-or-show `launch` commands. App-menu and Start-menu
   launchers open the existing note or start the daemon first. Repeated launch
   keeps a visible note open; `toggle` retains its existing behavior.
