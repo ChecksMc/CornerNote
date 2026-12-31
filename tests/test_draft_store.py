@@ -85,7 +85,7 @@ def test_failed_snapshot_replacement_keeps_last_complete_session(tmp_path):
     with patch("os.replace", side_effect=OSError("disk full")):
         with pytest.raises(OSError, match="disk full"):
             save_drafts(path, state)
-    assert list(tmp_path.iterdir()) == [path]
+    assert os.listdir(tmp_path) == [path.name]
     assert load_drafts(path).draft.title == "Original"
     assert state.draft.content == "Unsynced"
     save_drafts(path, state)
