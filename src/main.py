@@ -330,7 +330,7 @@ class CornerNote(Gtk.Window):
     def _build_note_page(self) -> Gtk.Box:
         """Build the draft editor and its submission controls."""
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        note_page = self.editor_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        note_page = self.editor_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         page.pack_start(note_page, True, True, 0)
 
         self.draft_tabs = DraftTabs(
@@ -343,7 +343,7 @@ class CornerNote(Gtk.Window):
         self.title_entry.get_style_context().add_class("cn-title")
         self.title_entry.connect("activate", self._on_title_enter)
         self.title_entry.connect("changed", self._on_title_changed)
-        note_page.pack_start(self.title_entry, False, False, 3)
+        note_page.pack_start(self.title_entry, False, False, 0)
 
         formatting = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         for label, tooltip, action in (
@@ -388,7 +388,7 @@ class CornerNote(Gtk.Window):
         preview_scroll.set_min_content_height(60)
         preview_scroll.add(self.preview_view)
         self.body_stack.add_named(preview_scroll, "preview")
-        note_page.pack_start(self.body_stack, True, True, 2)
+        note_page.pack_start(self.body_stack, True, True, 0)
 
         self.submission_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         note_page.pack_start(self.submission_box, False, False, 0)
