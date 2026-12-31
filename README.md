@@ -7,6 +7,7 @@ Obsidian vault, with a screen-edge overlay where supported.
 ![license](https://img.shields.io/github/license/ChecksMc/Cornernote-for-KDE-Plasma)
 ![platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20experimental-blue)
 
+CornerNote includes both human-written and AI-generated code.
 
 ## Features
 
