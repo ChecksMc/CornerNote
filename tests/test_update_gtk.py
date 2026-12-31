@@ -31,6 +31,8 @@ class GtkUpdateTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.env = patch.dict(os.environ, {
+            "XDG_STATE_HOME": str(Path(self.temp.name) / "state"),
+            "LOCALAPPDATA": str(Path(self.temp.name) / "local"),
             "CORNERNOTE_CONFIG": str(Path(self.temp.name) / "config.json")})
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -107,7 +109,8 @@ class GtkUpdateTests(unittest.TestCase):
         self.assertNotEqual(worker_threads, [main_thread])
         self.assertEqual(window.state.draft, draft)
         self.assertTrue(panel.restart_required)
-        self.assertIn("Save your draft", panel.status.get_text())
+        self.assertIn("Restart CornerNote", panel.status.get_text())
+        self.assertIn("drafts will be restored", panel.status.get_text())
         self.assertFalse(panel.check_button.get_sensitive())
         self.assertFalse(panel.install_button.get_sensitive())
 
