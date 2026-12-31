@@ -26,7 +26,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 python3-pytest nodejs
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 python3-pytest nodejs libglib2.0-bin
       - name: Check syntax
         env:
           PATH: /usr/bin:/bin

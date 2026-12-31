@@ -203,17 +203,27 @@ esac
                     self.assertNotIn("GtkLayerShell", self.commands)
                     self.assertNotIn("apt-get", self.commands)
 
+    @unittest.skipUnless(shutil.which("glib-compile-schemas"), "GLib schema compiler required")
     def test_gnome_extension_is_explicit_and_runs_as_the_user(self):
+        (self.bin / "glib-compile-schemas").symlink_to(shutil.which("glib-compile-schemas"))
         result = self.run_installer(
             "--gnome-extension", XDG_CURRENT_DESKTOP="GNOME", XDG_SESSION_DESKTOP="GNOME"
         )
         self.assert_installed(result)
         extension = self.home / "data/gnome-shell/extensions/cornernote@checksmc.github.io"
         self.assertTrue((extension / "extension.js").exists())
+        self.assertTrue((extension / "schemas/gschemas.compiled").is_file())
         bridge = json.loads((extension / "bridge.json").read_text())
         self.assertEqual(bridge["config_path"], str(self.home / "config/cornernote/config.json"))
         self.assertIn("install_extension.py", self.commands)
         self.assertNotIn("sudo", self.commands)
+
+    def test_missing_schema_compiler_reports_optional_extension_failure(self):
+        result = self.run_installer("--gnome-extension", XDG_CURRENT_DESKTOP="GNOME")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("glib-compile-schemas", self.output)
+        self.assertFalse((self.home / "data/gnome-shell/extensions/cornernote@checksmc.github.io").exists())
+        self.assertTrue((self.home / ".local/bin/corner-note").is_symlink())
 
     def test_cinnamon_and_bare_wm_x11_are_accepted(self):
         for desktop in ("X-Cinnamon", "i3", ""):
