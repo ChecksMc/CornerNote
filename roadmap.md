@@ -131,17 +131,18 @@ experimental host integration alongside Linux desktops and window managers.
 
 ## v2.1.0 — Draft tabs and recovery
 
-- Allow multiple independent note drafts and make it easy to switch between
-  them in the CornerNote window.
-- Keep each draft's title, content, date, folder, append mode, and other
-  submission choices independent.
-- Add local draft autosave and recovery so drafts survive app restarts and
-  crashes. Keep recovered drafts separate from saved vault notes until the user
-  explicitly submits them.
-- Preserve each draft when moving between tabs, History, Settings, and Focus
-  mode. Confirm before discarding a nonempty draft.
-- Keep keyboard navigation consistent with the existing editor shortcuts and
-  avoid requiring a new desktop-global shortcut for tab switching.
+- The full editor supports independent drafts. Ctrl+T opens a tab, Ctrl+Tab
+  and Ctrl+Shift+Tab cycle through them, and Ctrl+W closes the selected tab
+  after confirmation if it has edits.
+- Each draft retains its title, Markdown, date, folder, and append mode across
+  tab switches, History, and Settings. Selection and preview are per-tab during
+  the session. The planned Focus page must preserve these drafts too.
+- Local recovery snapshots restore draft order, submission options, and the
+  selected tab after a restart. Only explicit Submit writes to the vault.
+  Failed submissions preserve the active draft. Successful submissions and
+  confirmed discards remove that draft from recovery.
+- Verify recovery on native desktops, including forced termination, unavailable
+  storage, and restarting with a disconnected vault.
 
 ## v3.0.0 — Edit saved files from History
 

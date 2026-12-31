@@ -130,7 +130,9 @@ The source modules are:
 - `src/desktop_policy.py` — display capability selection and placement geometry.
 - `src/session_policy.py` — GNOME identification for managed-window behavior.
 - `src/host_contract.py`, `src/linux_glib.py` — lifecycle interfaces and Linux adapters.
-- `src/state.py` — draft buffer and note interaction state machine.
+- `src/state.py` — active tab, independent drafts, and editing transitions.
+- `src/draft_store.py` — local recovery snapshots and format validation.
+- `src/draft_tabs.py` — GTK tab controls and per-tab selection and preview.
 - `src/note_service.py` — shared draft submission through the existing note writers.
 - `src/obsidian.py` — Markdown path selection and append writer.
 - `src/config.py`, `src/paths.py` — configuration persistence and injected path policy.
@@ -162,9 +164,15 @@ chooses a normal window for GNOME and Win32, with capability-based overlays
 on other Linux displays. Pure display capability selection has no desktop
 environment lookup.
 
-`note_service.submit(config, state)` writes the current draft and resets state
-only after success. Frontends copy their controls into state before calling
-it, then refresh the controls after success. Config loading accepts
+`note_service.submit(config, state)` writes only the active draft. On success
+the next tab becomes active, or the last tab resets to a blank note. Keep
+recovery snapshots separate from this writer. Test recovery with an isolated
+`XDG_STATE_HOME` on Linux or `LOCALAPPDATA` on Windows and a temporary vault.
+Check that cancelling a discard, losing access to a folder, and failing to
+submit preserve all fields. Verify a restart restores the selected tab and
+that only explicit submission changes Markdown files.
+
+Config loading accepts
 `load_config(path, paths=provider)`; the explicit path wins, and `PathProvider`
 supplies expansion and a default location. `LinuxPaths` preserves XDG defaults;
 `WindowsPaths` uses the Windows user profile and application-data locations.
