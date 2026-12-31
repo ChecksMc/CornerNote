@@ -78,6 +78,13 @@ export default class CornerNoteExtension extends Extension {
         text.set_line_wrap(true);
         text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);
         text.set_max_length(262144);
+        // Below the last line Shell picks the entry itself, not ClutterText.
+        // Let normal text clicks keep their native caret and selection handling.
+        this._body.connect('button-press-event', (_entry, event) => {
+            if (event.get_button() === 1 && !this._saving)
+                this._body.grab_key_focus();
+            return Clutter.EVENT_PROPAGATE;
+        });
         this._title.clutter_text.set_max_length(4096);
         this._date = new St.Entry({hint_text: 'Date: today, tomorrow, none…',
             accessible_name: 'Note date (blank means today)', can_focus: true, x_expand: true});
@@ -181,6 +188,10 @@ export default class CornerNoteExtension extends Extension {
     }
 
     _setBusy(busy) {
+        // Move keyboard focus off the entry before blocking pointer and Tab
+        // access. Toggling ClutterText.editable disrupts its input method.
+        if (busy && this._indicator.menu.isOpen)
+            this._indicator.menu.actor.grab_key_focus();
         this._save.reactive = !busy;
         this._save.can_focus = !busy;
         this._save.label = busy ? 'Saving…' : 'Save note';
@@ -188,7 +199,7 @@ export default class CornerNoteExtension extends Extension {
             if (busy)
                 entry.menu?.close();
             entry.reactive = !busy;
-            entry.clutter_text.set_editable(!busy);
+            entry.can_focus = !busy;
         }
     }
 
@@ -326,13 +337,8 @@ export default class CornerNoteExtension extends Extension {
                 this._focusedField = null;
             }
             if (this._indicator) {
-                if (unchanged) {
+                if (unchanged)
                     this._fillDraft(this._draft);
-                    if (this._indicator.menu.isOpen) {
-                        this._restoreFocus = true;
-                        this._queueCursorScroll();
-                    }
-                }
                 this._message(`Saved to ${result.path}${unchanged ? '' : '\nNew edits kept in the draft.'}`);
             }
         } catch (error) {
@@ -340,8 +346,15 @@ export default class CornerNoteExtension extends Extension {
         } finally {
             if (this._saving === token)
                 this._saving = null;
-            if (this._indicator)
+            if (this._indicator) {
                 this._setBusy(false);
+                // Disabling input during the write drops Shell's keyboard focus.
+                // Resume the draft on error, or start a fresh note on success.
+                if (this._indicator.menu.isOpen) {
+                    this._restoreFocus = true;
+                    this._queueCursorScroll();
+                }
+            }
         }
     }
 

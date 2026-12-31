@@ -78,7 +78,7 @@ token.
 | Desktop / window manager | Display and backend | Behavior | Verification status |
 | --- | --- | --- | --- |
 | GNOME | Normal window; Wayland and X11 integrations implemented | App-menu/shortcut launch, standard window controls, draft-preserving hide | User reports expected behavior; session type and version unspecified |
-| GNOME Shell extension | Native Shell popup; targets Shell 45–51 | Top-bar icon, Markdown quick notes, date, Ctrl+Enter save, full-editor launcher | Basic popup user-confirmed; input refinements pass isolated checks, native retest pending |
+| GNOME Shell extension | Native Shell popup; targets Shell 45–51 | Top-bar icon, Markdown quick notes, date, Ctrl+Enter save, full-editor launcher | Input and save tested on headless Shell 50 (Wayland); other versions await verification |
 | KDE Plasma 5.x / 6.x with KWin | Wayland, layer-shell | Existing edge overlay, monitor selection, stacking, and hover controls | Previously supported integration; preserved by regression tests |
 | Sway on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Niri |
 | Niri on Fedora | Wayland | Existing installation works in this session | User-confirmed; same installation as Sway |
@@ -131,8 +131,9 @@ History, appearance, vault setup, and other controls; the two editors have
 separate drafts.
 
 This popup belongs to GNOME Shell rather than a layer-shell Wayland surface.
-It targets Shell 45–51 and follows GNOME's menu styling. Native keyboard focus,
-multiline input, and scrolling still need live-session verification. Drafts
+It targets Shell 45–51 and follows GNOME's menu styling. A headless GNOME
+Shell 50 Wayland session verified keyboard focus, multiline input, long-note
+scrolling, and Ctrl+Enter saves to a temporary vault. Drafts
 remain in memory across hide and extension disable/enable, including screen
 lock, but **do not survive logout or a Shell restart**. Save before logging
 out or reloading the extension. The popup has no hover tab or edge animation.

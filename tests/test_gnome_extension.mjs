@@ -35,7 +35,6 @@ class Actor {
     set_line_wrap() {}
     set_line_wrap_mode(value) { this.wrapMode = value; }
     set_max_length() {}
-    set_editable(value) { this.editable = value; }
     get_cursor_position() { return this.cursor ?? -1; }
     position_to_coords() { return this.cursorCoords ?? [true, 0, 0, 18]; }
     get_allocation_box() { return {...(this.allocation ?? {x1: 0, y1: 0, x2: 340, y2: 20})}; }
@@ -56,7 +55,6 @@ class Entry extends Actor {
     constructor(properties) {
         super(properties);
         this.clutter_text = new Actor();
-        this.clutter_text.editable = true;
         this.hint = new Actor({visible: true});
         this.children.push(this.clutter_text, this.hint);
     }
@@ -80,7 +78,7 @@ class Label extends Actor {
 }
 
 class Menu extends Actor {
-    constructor() { super(); this.actions = []; }
+    constructor() { super(); this.actor = new Actor(); this.actions = []; }
     addMenuItem(child) { this.add_child(child); }
     addAction(label, action) { this.actions.push({label, action}); }
     open() { this.isOpen = true; this.emit('open-state-changed', true); }
@@ -249,27 +247,32 @@ test('saves asynchronously over stdin, prevents duplicate saves, and clears only
     assert.deepEqual(JSON.parse(calls[0].input), {title: 'Literal $(text).md', content: '# Grüße\n**Markdown**', date_tag: ''});
     assert.equal(calls[0].env.CORNERNOTE_CONFIG, '/config with spaces/settings.json');
     assert.equal(instance._body.get_text(), '# Grüße\n**Markdown**');
-    assert.equal(instance._body.clutter_text.editable, false);
+    assert.equal(instance._body.can_focus, false);
     calls[0].reply({ok: true, path: '/vault/saved.md'});
     await saving;
     assert.equal(instance._body.get_text(), '');
-    assert.equal(instance._body.clutter_text.editable, true);
+    assert.equal(instance._body.can_focus, true);
     assert.match(instance._status.text, /Saved to/);
     instance.disable();
 });
 
 test('save errors preserve the draft and cannot be replaced by an older status reply', async () => {
-    const {instance, calls} = await harness();
+    const {instance, calls, flushLaters} = await harness();
     instance._indicator.menu.open();
+    flushLaters();
+    instance._date.grab_key_focus();
     instance._body.set_text('Keep me');
     const saving = instance._submit();
+    instance._date.focused = false;
     calls[1].reply({ok: false, error: 'Vault unavailable'}, false);
     await saving;
+    flushLaters();
+    assert.equal(instance._date.focused, true);
     calls[0].reply({ok: true, note_filename: 'QuickNotes.md', vault: '/vault'});
     await settle();
     assert.equal(instance._body.get_text(), 'Keep me');
     assert.equal(instance._status.text, 'Vault unavailable');
-    assert.equal(instance._body.clutter_text.editable, true);
+    assert.equal(instance._body.can_focus, true);
     instance.disable();
 });
 
@@ -284,11 +287,11 @@ test('pending save completes across disable/enable without retaining destroyed a
     assert.equal(calls[0].cancellable.cancelled, undefined);
     instance.enable();
     assert.equal(instance._body.get_text(), 'Save across lock');
-    assert.equal(instance._body.clutter_text.editable, false);
+    assert.equal(instance._body.can_focus, false);
     calls[0].reply({ok: true, path: '/vault/lock.md'});
     await saving;
     assert.equal(instance._body.get_text(), '');
-    assert.equal(instance._body.clutter_text.editable, true);
+    assert.equal(instance._body.can_focus, true);
     instance.disable();
 });
 
@@ -301,7 +304,7 @@ test('failed save while disabled retains draft for the next enable', async () =>
     await saving;
     instance.enable();
     assert.equal(instance._body.get_text(), 'Retry later');
-    assert.equal(instance._body.clutter_text.editable, true);
+    assert.equal(instance._body.can_focus, true);
     instance.disable();
 });
 
@@ -350,6 +353,17 @@ test('multiline text and placeholder start at the top and long words can wrap', 
     assert.equal(hint.y1, 12);
     assert.equal(hint.y2 - hint.y1, 20);
     assert.equal(instance._body.clutter_text.wrapMode, 2);
+    instance.disable();
+});
+
+test('clicking below the last Markdown line focuses the editor and propagates the click', async () => {
+    const {instance, Clutter} = await harness();
+    instance._title.grab_key_focus();
+    instance._body.emit('button-press-event', {get_button: () => 3});
+    assert.equal(instance._body.focused, undefined);
+    const result = instance._body.emit('button-press-event', {get_button: () => 1});
+    assert.deepEqual(result, [Clutter.EVENT_PROPAGATE]);
+    assert.equal(instance._body.focused, true);
     instance.disable();
 });
 
